@@ -2,7 +2,7 @@
 #SBATCH --job-name=v6-wmma-test
 #SBATCH --partition=instruction
 #SBATCH --gres=gpu:1
-#SBATCH --exclude=euler01,euler04   # these have RTX 4000 SFF Ada GPUs; see slurm/require_gpu.sh
+#SBATCH --exclude=euler145   # no GPU; the team runs on the RTX 4000 SFF Ada nodes (euler01, euler04)
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=4
 #SBATCH --mem=8G
@@ -22,7 +22,8 @@ set -euo pipefail
 cd "$SLURM_SUBMIT_DIR"
 
 module load nvidia/cuda   # pin a version if the default changes
-source slurm/require_gpu.sh   # stop if this is not the RTX 4000 Ada our results use
+REQUIRE_GPU="${REQUIRE_GPU:-NVIDIA RTX 4000 SFF Ada Generation}"
+source slurm/require_gpu.sh   # stop if this is not the GPU our results use
 
 echo "job $SLURM_JOB_ID on $(hostname)"
 nvidia-smi --query-gpu=name,compute_cap,memory.total,clocks.max.sm,clocks.max.mem --format=csv || true
