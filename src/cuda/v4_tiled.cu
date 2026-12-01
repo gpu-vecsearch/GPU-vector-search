@@ -237,4 +237,58 @@ void search(const float* database,
             std::size_t k,
             int* neighbor_indices,
             float* squared_l2_distances) {
+    if (query_count == 0 || k == 0) {
+        return;
+    }
+
+    float* d_database = nullptr;
+    float* d_queries = nullptr;
+    float* d_database_norms = nullptr;
+    float* d_query_norms = nullptr;
+    int* d_indices = nullptr;
+    float* d_topk_dist = nullptr;
+    float* d_distances = nullptr;
+
+    const size_t db_bytes = database_count * dimension * sizeof(float);
+    const size_t q_bytes = query_count * dimension * sizeof(float);
+    const size_t out_count = query_count * k;
+
+    CUDA_CHECK(cudaMalloc(&d_database, db_bytes));
+    CUDA_CHECK(cudaMalloc(&d_queries, q_bytes));
+    CUDA_CHECK(cudaMalloc(&d_database_norms, database_count * sizeof(float)));
+    CUDA_CHECK(cudaMalloc(&d_query_norms, query_count * sizeof(float)));
+    CUDA_CHECK(cudaMalloc(&d_indices, out_count * sizeof(int)));
+    CUDA_CHECK(cudaMalloc(&d_topk_dist, out_count * sizeof(float)));
+    CUDA_CHECK(cudaMemcpy(d_database, database, db_bytes, cudaMemcpyHostToDevice));
+    CUDA_CHECK(cudaMemcpy(d_queries, queries, q_bytes, cudaMemcpyHostToDevice));
+
+    // Norms of all database vectors and all queries, computed once per call.
+    row_norms(d_database, d_database_norms, database_count, dimension);
+    row_norms(d_queries, d_query_norms, query_count, dimension);
+
+    const size_t chunk = pick_chunk(query_count, database_count);
+    CUDA_CHECK(cudaMalloc(&d_distances, chunk * database_count * sizeof(float)));
+
+    for (size_t q0 = 0; q0 < query_count; q0 += chunk) {
+        const size_t rows = std::min(chunk, query_count - q0);
+
+        distances(d_queries + q0 * dimension, d_database, d_query_norms + q0, d_database_norms,
+                  d_distances, rows, database_count, dimension);
+
+        topk_rows_device(d_distances, rows, database_count, k,
+                         d_indices + q0 * k, d_topk_dist + q0 * k);
+    }
+
+    CUDA_CHECK(cudaMemcpy(neighbor_indices, d_indices, out_count * sizeof(int),
+                          cudaMemcpyDeviceToHost));
+    CUDA_CHECK(cudaMemcpy(squared_l2_distances, d_topk_dist, out_count * sizeof(float),
+                          cudaMemcpyDeviceToHost));
+
+    CUDA_CHECK(cudaFree(d_distances));
+    CUDA_CHECK(cudaFree(d_topk_dist));
+    CUDA_CHECK(cudaFree(d_indices));
+    CUDA_CHECK(cudaFree(d_query_norms));
+    CUDA_CHECK(cudaFree(d_database_norms));
+    CUDA_CHECK(cudaFree(d_queries));
+    CUDA_CHECK(cudaFree(d_database));
 }
