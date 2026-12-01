@@ -86,6 +86,7 @@ __global__ void dist_tiled_kernel(const float* Q, const float* X, const float* q
 
         // 3. Partial dot product over this slice of dim. Every loaded value is
         //    used by TILE threads, which is the whole point of tiling.
+        #pragma unroll
         for (unsigned int k = 0; k < TILE; ++k) {
             dot += s_q[ty][k] * s_x[tx][k];
         }
@@ -132,8 +133,12 @@ __global__ void dist_regtile_kernel(const float* Q, const float* X, const float*
     // This thread owns rows ty, ty + 16, ty + 32, ty + 48 and columns tx, tx + 16, ...
     // of the block's tile. Spreading them out (rather than a 4 x 4 square) keeps
     // shared-memory reads conflict-free and each warp's stores to D contiguous.
+    // Fully unrolled loops over TM and TN let the compiler keep dot[][] in
+    // registers; with runtime indexing it would spill to slow local memory.
     float dot[TM][TN];
+    #pragma unroll
     for (unsigned int a = 0; a < TM; ++a) {
+        #pragma unroll
         for (unsigned int b = 0; b < TN; ++b) {
             dot[a][b] = 0.0f;
         }
@@ -160,16 +165,21 @@ __global__ void dist_regtile_kernel(const float* Q, const float* X, const float*
 
         // 3. For each k, read TM values of Q and TN values of X once into
         //    registers, then do all TM x TN multiply-adds from registers.
+        #pragma unroll
         for (unsigned int k = 0; k < BK; ++k) {
             float q_val[TM];
             float x_val[TN];
+            #pragma unroll
             for (unsigned int a = 0; a < TM; ++a) {
                 q_val[a] = s_q[k][ty + a * REG_THREADS_Y];
             }
+            #pragma unroll
             for (unsigned int b = 0; b < TN; ++b) {
                 x_val[b] = s_x[k][tx + b * REG_THREADS_X];
             }
+            #pragma unroll
             for (unsigned int a = 0; a < TM; ++a) {
+                #pragma unroll
                 for (unsigned int b = 0; b < TN; ++b) {
                     dot[a][b] += q_val[a] * x_val[b];
                 }
@@ -181,8 +191,10 @@ __global__ void dist_regtile_kernel(const float* Q, const float* X, const float*
     }
 
     // 5. Add the norms and write this thread's TM x TN entries.
+    #pragma unroll
     for (unsigned int a = 0; a < TM; ++a) {
         const size_t q = q_base + ty + a * REG_THREADS_Y;
+        #pragma unroll
         for (unsigned int b = 0; b < TN; ++b) {
             const size_t x = x_base + tx + b * REG_THREADS_X;
             if (q < nq && x < nx) {
