@@ -1,4 +1,4 @@
-.PHONY: v1 v2 v3 v4 v5 v6 clean test-v3 test-v4 data micro cublas
+.PHONY: v1 v2 v3 v4 v5 v6 clean test-v3 test-v4 data micro tc cublas
 
 # ---------------------------------------------------------------------------
 # Toolchain
@@ -79,7 +79,8 @@ test-v4: $(BUILD)/test_v4
 
 # --- Reference measurements (not versions) ---------------------------------
 # Roofline ceilings you can actually reach, and the cuBLAS GEMM baseline.
-micro: $(BUILD)/bandwidth $(BUILD)/fma
+micro: $(BUILD)/bandwidth $(BUILD)/fma $(BUILD)/tc_check
+tc: $(BUILD)/tc_check
 cublas: $(BUILD)/cublas_gemm
 
 $(BUILD)/bandwidth: micro/bandwidth.cu include/csv_append.h include/cuda_check.cuh | $(BUILD)
@@ -87,6 +88,10 @@ $(BUILD)/bandwidth: micro/bandwidth.cu include/csv_append.h include/cuda_check.c
 
 $(BUILD)/fma: micro/fma.cu include/csv_append.h include/cuda_check.cuh | $(BUILD)
 	$(NVCC) $(NVCCFLAGS) $(CUDA_ARCH) $(CPPFLAGS) -o $@ micro/fma.cu
+
+# Tensor Core availability check + FP16 WMMA throughput ceiling (v6's compute roof).
+$(BUILD)/tc_check: micro/tc_check.cu include/csv_append.h include/cuda_check.cuh | $(BUILD)
+	$(NVCC) $(NVCCFLAGS) $(CUDA_ARCH) $(CPPFLAGS) -o $@ micro/tc_check.cu
 
 $(BUILD)/cublas_gemm: baselines/cublas_gemm.cu include/csv_append.h include/cuda_check.cuh | $(BUILD)
 	$(NVCC) $(NVCCFLAGS) $(CUDA_ARCH) $(CPPFLAGS) -o $@ baselines/cublas_gemm.cu -lcublas
