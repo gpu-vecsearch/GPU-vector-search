@@ -4,12 +4,18 @@ Reads every results/ncu/*_raw.csv written by slurm/ncu.sbatch (or the files
 given on the command line), aggregates launches of the same kernel, and writes
 results/roofline.csv with one row per (profile, kernel):
 
-  arithmetic intensity  = FP32 FLOPs / DRAM bytes   (FLOPs = 2*FFMA + FADD + FMUL)
+  arithmetic intensity  = FLOPs / DRAM bytes
+  FLOPs                 = 2*FFMA + FADD + FMUL                 (FP32 pipe)
+                        + FLOPS_PER_HMMA * HMMA instructions   (Tensor Core pipe)
   achieved GFLOP/s      = FLOPs / kernel time
   roof at that AI       = min(peak GFLOP/s, AI * peak DRAM GB/s)
 
 Peaks come from the same ncu run (FFMA/cycle * SM clock, DRAM bytes/cycle *
-DRAM clock), so they match the clocks ncu profiled at.
+DRAM clock), so they match the clocks ncu profiled at. A kernel that issues
+HMMA (Tensor Core) instructions is measured against the Tensor Core peak
+(HMMA/cycle * FLOPS_PER_HMMA * SM clock) and gets compute_pipe = tensor.
+Raw CSVs without the HMMA counters (older profiles) give the same results as
+before, with tensor_gflop = 0 and compute_pipe = fp32.
 
 Usage: python3 scripts/roofline.py [RAW_CSV ...] [--out results/roofline.csv]
 Plain Python 3.6+, no third-party packages.
@@ -29,13 +35,19 @@ FFMA = "smsp__sass_thread_inst_executed_op_ffma_pred_on.sum"
 FADD = "smsp__sass_thread_inst_executed_op_fadd_pred_on.sum"
 FMUL = "smsp__sass_thread_inst_executed_op_fmul_pred_on.sum"
 PEAK_FFMA = "sm__sass_thread_inst_executed_op_ffma_pred_on.sum.peak_sustained"
+# Tensor Core (HMMA) warp instructions. On sm_80+ an FP16 HMMA.16816 computes a
+# 16x8x16 product, 2*16*8*16 = 4096 FLOPs; one wmma 16x16x16 mma_sync issues two.
+# Check: profile build/tc_check, whose FLOPs are known (see slurm/ncu.sbatch).
+HMMA = "smsp__inst_executed_pipe_tensor_op_hmma.sum"
+PEAK_HMMA = "sm__inst_executed_pipe_tensor_op_hmma.sum.peak_sustained"
+FLOPS_PER_HMMA = 4096
 SM_CLK = "sm__cycles_elapsed.avg.per_second"
 PEAK_DRAM = "dram__bytes.sum.peak_sustained"
 DRAM_CLK = "dram__cycles_elapsed.avg.per_second"
 SM_PCT = "sm__throughput.avg.pct_of_peak_sustained_elapsed"
 DRAM_PCT = "dram__throughput.avg.pct_of_peak_sustained_elapsed"
 
-SUMMED = [TIME, DRAM_R, DRAM_W, L2, FFMA, FADD, FMUL]
+SUMMED = [TIME, DRAM_R, DRAM_W, L2, FFMA, FADD, FMUL, HMMA]
 PREFIX = {"": 1.0, "K": 1e3, "M": 1e6, "G": 1e9, "T": 1e12,
           "m": 1e-3, "u": 1e-6, "n": 1e-9}
 BASE_UNITS = ("byte", "second", "cycle", "inst", "Hz", "sector", "warp", "thread")
@@ -45,7 +57,8 @@ SHORT_UNITS = {"ns": 1e-9, "us": 1e-6, "ms": 1e-3, "s": 1.0,
 OUT_FIELDS = ["version", "profile", "kernel", "launches", "time_ms", "gflop", "dram_gb",
               "ai_flop_per_byte", "achieved_gflops", "achieved_dram_gbs",
               "peak_gflops", "peak_dram_gbs", "ridge_ai", "bound", "pct_of_roof",
-              "l2_gb", "ai_l2", "sm_pct_of_peak", "dram_pct_of_peak", "device"]
+              "l2_gb", "ai_l2", "sm_pct_of_peak", "dram_pct_of_peak", "device",
+              "tensor_gflop", "compute_pipe"]
 
 
 def unit_scale(unit):
@@ -139,9 +152,14 @@ def summarize(path):
         agg = kernels[k]
         p = agg["peaks"]
         t = agg[TIME]
-        flops = 2.0 * agg[FFMA] + agg[FADD] + agg[FMUL]
+        tensor_flops = FLOPS_PER_HMMA * agg[HMMA]
+        flops = 2.0 * agg[FFMA] + agg[FADD] + agg[FMUL] + tensor_flops
         dram = agg[DRAM_R] + agg[DRAM_W]
-        peak_gflops = 2.0 * p.get(PEAK_FFMA, 0.0) * p.get(SM_CLK, 0.0) / 1e9
+        pipe = "tensor" if tensor_flops > 0 else "fp32"
+        if pipe == "tensor":
+            peak_gflops = FLOPS_PER_HMMA * p.get(PEAK_HMMA, 0.0) * p.get(SM_CLK, 0.0) / 1e9
+        else:
+            peak_gflops = 2.0 * p.get(PEAK_FFMA, 0.0) * p.get(SM_CLK, 0.0) / 1e9
         peak_gbs = p.get(PEAK_DRAM, 0.0) * p.get(DRAM_CLK, 0.0) / 1e9
         ai = flops / dram if dram else float("inf")
         achieved = flops / t / 1e9 if t else 0.0
@@ -170,6 +188,8 @@ def summarize(path):
             "sm_pct_of_peak": sum(sm_pct) / len(sm_pct) if sm_pct else float("nan"),
             "dram_pct_of_peak": sum(dram_pct) / len(dram_pct) if dram_pct else float("nan"),
             "device": agg["device"],
+            "tensor_gflop": tensor_flops / 1e9,
+            "compute_pipe": pipe,
         })
     return out
 
@@ -215,9 +235,11 @@ def main(argv):
     print("  ".join("%-18s" % c for c in cols))
     for r in rows:
         print("  ".join("%-18s" % fmt(r[c])[:18] for c in cols))
-    if rows:
-        print("peaks: %.0f GFLOP/s FP32, %.0f GB/s DRAM, ridge %.1f FLOP/byte"
-              % (rows[0]["peak_gflops"], rows[0]["peak_dram_gbs"], rows[0]["ridge_ai"]))
+    for pipe in ("fp32", "tensor"):
+        r = next((r for r in rows if r["compute_pipe"] == pipe), None)
+        if r:
+            print("peaks (%s): %.0f GFLOP/s, %.0f GB/s DRAM, ridge %.1f FLOP/byte"
+                  % (pipe, r["peak_gflops"], r["peak_dram_gbs"], r["ridge_ai"]))
     print("wrote %s" % out_path)
     return 0
 
