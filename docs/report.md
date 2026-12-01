@@ -94,155 +94,136 @@ sbatch slurm/ncu.sbatch                             # Nsight Compute -> results/
 
 ## v5: Fused CUDA top-k
 
-V5 computes squared L2 distances and retains candidates in the same kernel, so
-it never writes the full query-by-database distance matrix. The current design
-started as a correctness-first baseline: distances use warp shuffles, while
-insertion selection and the final merge were serial within each block. The
-measured serial baseline is described below. A follow-up warp merge is now
-implemented and has passed generated-data correctness and memory checks;
-its SIFT1M and performance validation are still pending.
+V5 performs exhaustive FP32 squared-L2 search while selecting neighbors inside
+its distance kernel, avoiding the full query-by-database distance matrix.
+The final implementation adds warp-level merging of partial top-k lists.
+At 10,000 queries, the warp merge reduced end-to-end latency by 2.50% at k=10
+and 17.76% at k=100 compared with the initial serial merge. All ten SIFT1M
+cases achieved tie-aware recall 1.0.
 
-Code: [`src/cuda/v5_fused.cu`](../src/cuda/v5_fused.cu). Tests:
-[`tests/v5_correctness.cpp`](../tests/v5_correctness.cpp) and the shared
+Code: [`src/cuda/v5_fused.cu`](../src/cuda/v5_fused.cu). Correctness drivers:
+[`tests/v5_correctness.cpp`](../tests/v5_correctness.cpp) and
 [`tests/test_search.cpp`](../tests/test_search.cpp), linked against V5.
 
-### Design and memory
+### Design
 
-One 32-thread block handles a query and a database chunk of up to 1,024 vectors.
-Each lane accumulates dimensions spaced 32 apart, then five shuffle reductions
-produce the distance in lane 0. Lane 0 immediately inserts the candidate into
-a sorted shared-memory top-k list. Distances that cannot improve this list are
-discarded. Ties use the smaller database index.
+**Fused distance and selection.** One 32-thread block handles one query and a
+chunk of up to 1,024 database vectors. Lane L accumulates dimensions L, L+32,
+L+64, and L+96 for SIFT's d=128, so adjacent lanes load adjacent floats. Five
+shuffle steps reduce the partial sums into lane 0. That lane immediately
+inserts the distance/index pair into a sorted shared-memory top-k list; other
+distances are discarded without being written to a global distance matrix.
+Equal distances use the smaller database index.
 
-Each chunk writes only its top-k distances and indices. In the measured baseline,
-a second kernel merges these lists per query, using one thread per block. This
-is exact under the same ordering: a candidate discarded from a chunk already
-has k candidates ahead of it in that chunk, so it cannot enter the global top-k.
+**Hierarchical warp merge.** Each chunk writes its sorted top-k. A second
+kernel assigns a warp to each group of up to 32 lists. Each lane caches one
+list's head. A shuffle argmin chooses the next distance/index pair; lane 0
+writes it and only the owning lane advances its head. After k rounds, that
+warp has produced the group's top-k. Repeated levels reduce SIFT1M's 977
+chunk lists to 31, then one. Inactive or exhausted lanes participate in every
+shuffle with an infinity/INT_MAX sentinel. The final level converts missing
+output indices to -1.
 
-At most 32 queries are processed per internal batch. For N=1,000,000 and k=10,
-the partial lists contain 32 * 977 * 10 distance/index pairs, approximately
-2.39 MiB. The corresponding dense FP32 distance matrix alone would occupy
-approximately 122.07 MiB. These figures exclude inputs, final outputs, and
-per-block shared state. No database-vector reuse across queries is implemented
-yet, so eliminating the distance matrix alone does not establish a speedup.
+**Why this remains exact.** A candidate omitted from a chunk's top-k already
+has k candidates ahead of it there, so it cannot enter the global top-k under
+the same distance/index ordering. This argument also holds at each merge
+level. Every database vector is examined; there is no approximate pruning.
 
-The host wrapper owns allocations and transfers and returns after copying
-results back. Thus the shared driver's median latency includes transfers and
-allocation, as it does for V3.
+**Interface and bounds.** V5 implements the shared host-pointer `search()`
+interface, returns query-major sorted outputs, and supports k from 1 through
+256 with positive dimension and 1 <= N <= INT_MAX. If k>N, remaining outputs
+are (-1, infinity). Zero queries or k=0 are no-ops. Each call allocates memory,
+copies inputs, and returns after copying outputs to the host; end-to-end
+benchmark times therefore include allocations and transfers, as in V3.
 
-### Verified initial correctness and memory checks
+### Memory and limitations
 
-Euler job 129868 passed all 18 original generated-data cases and argument checks.
-Job 129960 repeated those cases under Compute Sanitizer's default memory check
-with `ERROR SUMMARY: 0 errors`. Cases covered dimension tails, distance ties,
-chunk tails, and internal query batching. These checks applied to the initial
-k<=64 version; they do not by themselves validate later source changes or all
-possible inputs.
+At most 32 queries are processed per internal batch. Let C=ceil(N/1024).
+The main partial buffer holds batch*C*k distance/index pairs. Hierarchical
+merging adds batch*ceil(C/32)*k pairs of scratch when C>32 and alternates
+between that scratch and the original partial buffer. At N=1,000,000, batch=32,
+and k=10, the two partial buffers total about 2.46 MiB, versus 122.07 MiB for
+the dense FP32 distance matrix alone. These figures exclude the database,
+queries, required final outputs, and per-block shared state.
 
-The compatibility stage expands support to k<=256 and pads k>N outputs with
-index -1 and infinite distance. Job 136990 freshly compiled source revision
-`db53440` with CUDA 13.0 and passed all 23 V5 generated-data cases plus argument
-checks. All four shared-driver cases passed with zero index or distance
-mismatches, including k=100 and k>N. Compute Sanitizer repeated the 23 V5 cases
-and reported zero errors. The durable summary is in
-[`results/v5_validation.csv`](../results/v5_validation.csv).
+The distance kernel still streams database vectors separately for each query,
+and chunk-local insertion remains serial in lane 0. Thus V5 removes distance
+matrix traffic but does not provide V4's tiled reuse across queries. Additional
+merge launches and scratch allocations are also part of its end-to-end cost.
 
-### Initial SIFT1M measurements
+### Correctness
 
-Job 136962 ran on euler03 with an NVIDIA RTX 4000 Ada Generation (20 GB),
-N=1,000,000, d=128, and k=10. Each row is the median of five timed calls after
-one untimed warm-up. These measurements precede the expanded-k stage.
+The initial implementation passed 18 generated cases and argument checks in
+job 129868 and a zero-error Compute Sanitizer run in job 129960. The expanded
+k/padding version passed 23 cases, four shared-driver cases, and memcheck in
+job 136990. After adding the warp merge, job 137056 freshly compiled revision
+`29c4011` with CUDA 13.0 and passed all 26 V5 cases and argument checks, all
+four shared-driver cases with zero index/distance mismatches, and memcheck
+with zero reported errors. Added cases exercise 32, 33, and 1,025 chunk lists,
+including three merge levels, ties, padding, and partial groups.
 
-| Batch | Median latency (ms) | Throughput (queries/s) | recall@10 | Tie-aware recall@10 |
-| ---: | ---: | ---: | ---: | ---: |
-| 1 | 32.720 | 30.6 | 1.0000 | 1.0000 |
-| 10 | 45.318 | 220.7 | 1.0000 | 1.0000 |
-| 100 | 180.314 | 554.6 | 0.9990 | 1.0000 |
+Jobs 137051 (serial merge) and 137059 (warp merge) each passed all ten SIFT1M
+batch/k combinations with tie-aware recall 1.0, zero farther neighbors, and
+zero invalid/duplicate IDs. At 10,000 queries, plain recall@10 is 0.9994
+with 56 tied misses; plain recall@100 is 0.9999 with 111 tied misses. Each
+miss is an equally distant alternative at the ground-truth cutoff, rather
+than a farther neighbor. See [`results/v5_validation.csv`](../results/v5_validation.csv).
 
-The batch-100 log reports one missing ground-truth ID caused by an equal-distance
-tie, zero farther neighbors, and zero invalid/duplicate IDs. Consequently the
-plain recall shortfall in this run does not indicate a distance-ranking error.
+### Performance
 
-Compiler provenance needs care: job 136962 loaded CUDA 13.0 but reported
-`make: Nothing to be done for 'v5'`. The preceding recorded build, SFF job
-136949, compiled that binary with CUDA 11.8. Treat this sweep as using the reused
-binary, rather than claiming it was rebuilt with CUDA 13.0. Future validation
-and benchmark stages must force a rebuild when changing toolkit or flags.
+Both controlled sweeps used euler03's same NVIDIA RTX 4000 Ada Generation,
+GPU UUID `GPU-a5eb5ef0-7c50-1520-d1f6-14bb761578c3`, driver 580.159.04,
+CUDA 13.0.48, and the same optimized compiler flags. They freshly compiled
+clean revisions `83b27a9` (serial merge, job 137051) and `c9e1917` (warp merge,
+job 137059). Each point is the median of five timed calls after one warm-up.
+Speedup below is serial-merge latency divided by warp-merge latency.
 
-A separate initial Ada run (job 136808 on euler01, explicitly compiled with
-CUDA 13.0) recorded 32.800 ms at batch 1 and tie-aware recall 1.0. An SFF run
-(job 136949 on euler04, CUDA 11.8) recorded 38.351 ms at batch 1 with tie-aware
-recall 1.0. The SFF row is stored separately under `results/sff/` and must not
-be combined with regular-Ada rows for version-to-version speedup claims.
+| Batch | k=10 latency (ms) | k=10 queries/s | k=10 speedup | k=100 latency (ms) | k=100 queries/s | k=100 speedup |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 31.860 | 31.4 | 1.028x | 32.182 | 31.1 | 1.313x |
+| 10 | 43.998 | 227.3 | 1.032x | 49.160 | 203.4 | 1.270x |
+| 100 | 177.003 | 565.0 | 1.025x | 213.889 | 467.5 | 1.252x |
+| 1,000 | 1,488.250 | 671.9 | 1.022x | 1,855.189 | 539.0 | 1.234x |
+| 10,000 | 14,584.899 | 685.6 | 1.026x | 18,507.290 | 540.3 | 1.216x |
 
-### Controlled serial-selection baseline
+The observed latency reduction is 2.2-3.1% at k=10 and 17.8-23.8% at k=100.
+The larger improvement at k=100 is consistent with selection accounting for
+more work, but kernel counters are needed to quantify the cause. These are
+end-to-end measurements from two jobs, not per-kernel speedups or confidence
+intervals. The existing V3 row at batch 10,000 and k=10 is 24,921.018 ms,
+giving an observed 1.709x V3/V5 latency ratio; V3 was measured in a separate
+job on the same GPU model, rather than in this controlled V5 comparison.
 
-Job 137051 freshly compiled revision `83b27a9` with CUDA 13.0 and completed
-the full SIFT1M sweep on euler03's NVIDIA RTX 4000 Ada Generation, GPU UUID
-`GPU-a5eb5ef0-7c50-1520-d1f6-14bb761578c3`, driver 580.159.04. The working tree
-was clean at build time. The following are medians of five timed calls after
-one warm-up, including allocations and host/device transfers.
+![Warp-merge speedup over the serial merge](../results/plots/v5_merge_speedup.png)
 
-| Batch | k=10 latency (ms) | k=10 queries/s | k=100 latency (ms) | k=100 queries/s |
-| ---: | ---: | ---: | ---: | ---: |
-| 1 | 32.763 | 30.5 | 42.255 | 23.7 |
-| 10 | 45.401 | 220.3 | 62.455 | 160.1 |
-| 100 | 181.352 | 551.4 | 267.736 | 373.5 |
-| 1,000 | 1,521.675 | 657.2 | 2,289.019 | 436.9 |
-| 10,000 | 14,959.173 | 668.5 | 22,503.222 | 444.4 |
+Raw sweeps remain under `results/v5_serial/` and `results/v5_warp/`, with their
+job logs recording source and hardware provenance. The selected warp rows are
+published under `v5` in [`results/benchmark.csv`](../results/benchmark.csv) for
+the shared plots. [`results/v5_comparison.csv`](../results/v5_comparison.csv)
+contains the derived ratios. SFF measurements under `results/sff/` are separate
+and are excluded from these comparisons.
 
-All ten cases reported tie-aware recall 1.0, zero farther neighbors, and zero
-invalid/duplicate IDs. Plain recall@10 was 0.9990 at batch 100 and 0.9994 at
-batches 1,000 and 10,000. Plain recall@100 was 0.9999 at batches 1,000 and
-10,000. The logged misses were all equal-distance ties: respectively 1, 6,
-56, 12, and 111. Remaining plain recall values were 1.0.
+### Reproducing
 
-This is the reference for subsequent V5 changes. It is stored under the
-`v5-serial` label so later measurements do not replace it. V5 roofline counters
-and an independently validated optimization speedup remain pending.
-
-### Reproducing the controlled V5 baseline
-
-The serial implementation is revision `83b27a9`. To reproduce it, use a separate
-checkout at that revision with the dataset available, and submit from its
-repository root. The `v5-serial` label identifies that implementation:
+With SIFT1M already in data/sift/, submit from the repository root on Euler:
 
 ```bash
-sbatch --export=ALL,LABEL=v5-serial,RESULTS_DIR=results/v5_serial slurm/v5_bench.sbatch
+module load nvidia/cuda/13.0.0
+sbatch --exclude=euler01,euler04 --mem=4G --export=ALL,V5_SANITIZE=1 slurm/v5_correctness.sbatch
+sbatch --export=ALL,LABEL=v5-warp,RESULTS_DIR=results/v5_warp slurm/v5_bench.sbatch
 ```
 
-This V5-owned script retains the team's regular-Ada GPU check and node
-exclusions, pins CUDA 13.0, forces a rebuild, and records the source revision
-and run output under the selected results directory. Defaults cover all five
-query batches (1, 10, 100, 1,000, 10,000), k=10 and k=100, and five timed calls
-after the shared driver's default one warm-up call. The archived `v5-serial`
-baseline can then be compared with a later selection implementation without
-silently overwriting its measurements.
+Use fresh output directories or retain the matching job logs when repeating
+experiments. Reproduce the serial baseline from a separate checkout at
+revision `83b27a9`, using LABEL=v5-serial and RESULTS_DIR=results/v5_serial.
+The V5 benchmark wrapper pins CUDA 13, forces rebuilding, checks the regular
+Ada GPU model, and retains the team's node exclusions. Compile/test programs
+only run in Slurm compute jobs. After retrieving the two sweeps to a local
+machine, `python3 scripts/v5_compare.py --promote --plot` checks CSV/log
+agreement, identical GPU/compiler provenance, and tie-aware correctness,
+then writes the comparison and publishes the chosen V5 rows idempotently.
 
-### Warp-level hierarchical merge
+### Roofline analysis
 
-The next version changes only the merge of sorted chunk lists. A 32-thread
-warp merges up to 32 lists: each lane caches one list's head, five shuffle
-argmin steps choose the smallest distance/index pair, and only the owning lane
-advances. Lane 0 writes that winner. This repeats k times. Padding lanes keep
-infinite distance and INT_MAX as their internal sentinel and participate in
-every shuffle; only the final output translates missing indices to -1.
-
-Independent groups merge in parallel, and the process repeats until one list
-remains. For SIFT1M, 977 lists become 31, then one. This uses no per-candidate
-shifting in the merge and replaces the single serial merge block per query
-with two levels of warp work. It adds a scratch buffer for at most
-batch * ceil(chunks/32) * k distance/index pairs, then alternates with the
-original partial buffer. Chunk-local distance calculation and serial insertion
-remain unchanged. Additional launches and allocations can offset a kernel
-improvement, so an end-to-end speedup must be measured rather than assumed.
-
-Three additional generated-data cases exercise exactly 32 lists, 33 lists, and
-1,025 lists (three merge levels). Job 137056 freshly compiled source revision
-`29c4011` with CUDA 13.0. All 26 V5 generated-data cases and argument checks
-passed, as did all four shared-driver cases with zero index/distance mismatches.
-Compute Sanitizer repeated all 26 V5 cases and reported zero errors. Slurm
-recorded COMPLETED, exit code 0:0, and elapsed time 12 seconds for the job.
-These tests validate the selection hierarchy on the covered cases; the small
-driver's timings are not performance measurements. A repeated SIFT1M sweep
-is still required before claiming a speedup or selecting final results.
+V5 profiling is pending. Do not infer arithmetic intensity, a bottleneck,
+or achieved GPU peak percentages from the end-to-end timings alone.

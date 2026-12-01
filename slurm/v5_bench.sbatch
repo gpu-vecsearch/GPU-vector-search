@@ -12,7 +12,7 @@
 
 # V5-owned wrapper around the shared driver; no teammate implementation changes.
 # Always submit from repo root with sbatch; never execute directly on a login node.
-# Archive the initial implementation before optimizing it:
+# Serial baseline is revision 83b27a9; run this archive command from that revision:
 # sbatch --export=ALL,LABEL=v5-serial,RESULTS_DIR=results/v5_serial slurm/v5_bench.sbatch
 # Default LABEL=v5 writes the final V5 measurements to results/benchmark.csv.
 set -euo pipefail

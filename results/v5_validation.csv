@@ -5,3 +5,4 @@ job_id,source_commit,cuda_toolkit,suite,cases,status,reported_memory_errors
 137056,29c401163fe6367cb4dda4e684ee76a20d114ba3,13.0,v5_generated,26,pass,
 137056,29c401163fe6367cb4dda4e684ee76a20d114ba3,13.0,shared_driver,4,pass,
 137056,29c401163fe6367cb4dda4e684ee76a20d114ba3,13.0,v5_compute_sanitizer_memcheck,26,pass,0
+137059,c9e1917ddb6498f6bdd7b275013dcc623d35da02,13.0,sift1m_tie_aware,10,pass,
