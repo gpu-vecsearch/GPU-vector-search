@@ -16,15 +16,39 @@
 // per-query top-k kernel (topk.cu) then selects the k smallest entries of each
 // row, as in v3. Queries are processed in chunks sized to free device memory.
 
-namespace {
+// Squared length of every row of a rows x dim row-major matrix.
+// One warp per row: lane j sums elements j, j + 32, j + 64, ... of the row,
+// then the 32 partial sums are added together with warp shuffles.
+__global__ void row_norms_kernel(const float* M, float* norms, size_t rows, size_t dim) {
+    const unsigned int lane = threadIdx.x % 32;
+    const size_t row = (static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x) / 32;
 
-constexpr std::size_t kMaxGridY = 65535;  // gridDim.y limit
+    // All 32 lanes of a warp share the same row, so the whole warp takes this
+    // branch together and the shuffles below see every lane.
+    if (row < rows) {
+        const float* r = M + row * dim;
+        float sum = 0.0f;
+        for (size_t j = lane; j < dim; j += 32) {
+            sum += r[j] * r[j];
+        }
+        for (int offset = 16; offset > 0; offset /= 2) {
+            sum += __shfl_down_sync(0xffffffff, sum, offset);
+        }
+        if (lane == 0) {
+            norms[row] = sum;
+        }
+    }
+}
 
-// Squared norm of each row of a row-major count x dimension matrix.
-__global__ void row_norms_kernel(const float* __restrict__ matrix,
-                                 std::size_t count,
-                                 std::size_t dimension,
-                                 float* __restrict__ norms) {
+// Launches row_norms_kernel with 8 warps (8 rows) per block.
+void row_norms(const float* M, float* norms, size_t rows, size_t dim) {
+    if (rows == 0) {
+        return;
+    }
+    const unsigned int threads_per_block = 256;
+    const size_t num_blocks = (rows * 32 + threads_per_block - 1) / threads_per_block;
+    row_norms_kernel<<<num_blocks, threads_per_block>>>(M, norms, rows, dim);
+    CUDA_CHECK(cudaGetLastError());
 }
 
 // Writes distances[q * database_count + i] for one query chunk, computing
@@ -43,8 +67,6 @@ __global__ void l2_tiled_kernel(const float* __restrict__ database,
 std::size_t pick_chunk(std::size_t query_count, std::size_t database_count) {
     return 1;
 }
-
-}  // namespace
 
 void search(const float* database,
             const float* queries,
