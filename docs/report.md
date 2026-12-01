@@ -173,10 +173,31 @@ CUDA 13.0) recorded 32.800 ms at batch 1 and tie-aware recall 1.0. An SFF run
 recall 1.0. The SFF row is stored separately under `results/sff/` and must not
 be combined with regular-Ada rows for version-to-version speedup claims.
 
-Batch 1,000/10,000 results, SIFT1M validation at k=100, controlled performance
-comparisons, and V5 roofline counters have not yet been collected. No
-optimization speedup or roofline conclusion is claimed from these initial
-measurements.
+### Controlled serial-selection baseline
+
+Job 137051 freshly compiled revision `83b27a9` with CUDA 13.0 and completed
+the full SIFT1M sweep on euler03's NVIDIA RTX 4000 Ada Generation, GPU UUID
+`GPU-a5eb5ef0-7c50-1520-d1f6-14bb761578c3`, driver 580.159.04. The working tree
+was clean at build time. The following are medians of five timed calls after
+one warm-up, including allocations and host/device transfers.
+
+| Batch | k=10 latency (ms) | k=10 queries/s | k=100 latency (ms) | k=100 queries/s |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 32.763 | 30.5 | 42.255 | 23.7 |
+| 10 | 45.401 | 220.3 | 62.455 | 160.1 |
+| 100 | 181.352 | 551.4 | 267.736 | 373.5 |
+| 1,000 | 1,521.675 | 657.2 | 2,289.019 | 436.9 |
+| 10,000 | 14,959.173 | 668.5 | 22,503.222 | 444.4 |
+
+All ten cases reported tie-aware recall 1.0, zero farther neighbors, and zero
+invalid/duplicate IDs. Plain recall@10 was 0.9990 at batch 100 and 0.9994 at
+batches 1,000 and 10,000. Plain recall@100 was 0.9999 at batches 1,000 and
+10,000. The logged misses were all equal-distance ties: respectively 1, 6,
+56, 12, and 111. Remaining plain recall values were 1.0.
+
+This is the reference for subsequent V5 changes. It is stored under the
+`v5-serial` label so later measurements do not replace it. V5 roofline counters
+and an independently validated optimization speedup remain pending.
 
 ### Reproducing the controlled V5 baseline
 
