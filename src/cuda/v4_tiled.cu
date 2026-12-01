@@ -192,6 +192,28 @@ __global__ void dist_regtile_kernel(const float* Q, const float* X, const float*
     }
 }
 
+// Fills the nq x nx distance block D on the device. Uses dist_regtile_kernel by
+// default; building with -DV4_SIMPLE_TILING switches to dist_tiled_kernel so the
+// two can be benchmarked against each other.
+void distances(const float* Q, const float* X, const float* q_norms, const float* x_norms,
+               float* D, size_t nq, size_t nx, size_t dim) {
+    if (nq == 0 || nx == 0) {
+        return;
+    }
+#ifdef V4_SIMPLE_TILING
+    const dim3 threads_per_block(TILE, TILE);
+    const dim3 num_blocks((nx + TILE - 1) / TILE, (nq + TILE - 1) / TILE);
+    dist_tiled_kernel<<<num_blocks, threads_per_block>>>(Q, X, q_norms, x_norms, D, nq, nx,
+                                                         dim);
+#else
+    const dim3 threads_per_block(REG_THREADS_X, REG_THREADS_Y);
+    const dim3 num_blocks((nx + BN - 1) / BN, (nq + BM - 1) / BM);
+    dist_regtile_kernel<<<num_blocks, threads_per_block>>>(Q, X, q_norms, x_norms, D, nq, nx,
+                                                           dim);
+#endif
+    CUDA_CHECK(cudaGetLastError());
+}
+
 // Number of queries whose distance rows fit in the remaining device memory.
 std::size_t pick_chunk(std::size_t query_count, std::size_t database_count) {
     return 1;
