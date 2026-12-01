@@ -99,16 +99,97 @@ __global__ void dist_tiled_kernel(const float* Q, const float* X, const float* q
     }
 }
 
-// Writes distances[q * database_count + i] for one query chunk, computing
-// Q . X^T tile by tile through shared memory and adding the norms.
-__global__ void l2_tiled_kernel(const float* __restrict__ database,
-                                const float* __restrict__ queries,
-                                const float* __restrict__ database_norms,
-                                const float* __restrict__ query_norms,
-                                std::size_t database_count,
-                                std::size_t query_count,
-                                std::size_t dimension,
-                                float* __restrict__ distances) {
+// Register-blocking parameters for dist_regtile_kernel:
+// each block computes a BM x BN tile of D, walking dim in steps of BK,
+// and each thread computes TM x TN entries of that tile.
+const unsigned int BM = 64;
+const unsigned int BN = 64;
+const unsigned int BK = 16;
+const unsigned int TM = 4;
+const unsigned int TN = 4;
+const unsigned int REG_THREADS_X = BN / TN;  // 16
+const unsigned int REG_THREADS_Y = BM / TM;  // 16
+
+// Same output as dist_tiled_kernel, but each thread computes a 4 x 4 group of
+// entries held in registers. In dist_tiled_kernel every value read from shared
+// memory feeds one multiply-add; here it feeds four, so shared memory stops
+// being the bottleneck. Launch with REG_THREADS_X x REG_THREADS_Y threads.
+__global__ void dist_regtile_kernel(const float* Q, const float* X, const float* q_norms,
+                                    const float* x_norms, float* D, size_t nq, size_t nx,
+                                    size_t dim) {
+    // Tiles are stored transposed (s_q[k][row]) so step 3 reads consecutive rows.
+    // The +1 padding avoids bank conflicts when step 1 writes them.
+    __shared__ float s_q[BK][BM + 1];
+    __shared__ float s_x[BK][BN + 1];
+
+    const unsigned int tx = threadIdx.x;
+    const unsigned int ty = threadIdx.y;
+    const unsigned int tid = ty * REG_THREADS_X + tx;
+    const unsigned int num_threads = REG_THREADS_X * REG_THREADS_Y;
+    const size_t q_base = static_cast<size_t>(blockIdx.y) * BM;
+    const size_t x_base = static_cast<size_t>(blockIdx.x) * BN;
+
+    // This thread owns rows ty, ty + 16, ty + 32, ty + 48 and columns tx, tx + 16, ...
+    // of the block's tile. Spreading them out (rather than a 4 x 4 square) keeps
+    // shared-memory reads conflict-free and each warp's stores to D contiguous.
+    float dot[TM][TN];
+    for (unsigned int a = 0; a < TM; ++a) {
+        for (unsigned int b = 0; b < TN; ++b) {
+            dot[a][b] = 0.0f;
+        }
+    }
+
+    for (size_t t = 0; t < dim; t += BK) {
+        // 1. Load a BM x BK slice of Q and a BN x BK slice of X. Consecutive
+        //    threads read consecutive floats of a row, so the loads are coalesced.
+        for (unsigned int e = tid; e < BM * BK; e += num_threads) {
+            const unsigned int row = e / BK;
+            const unsigned int k = e % BK;
+            const size_t q = q_base + row;
+            s_q[k][row] = (q < nq && t + k < dim) ? Q[q * dim + t + k] : 0.0f;
+        }
+        for (unsigned int e = tid; e < BN * BK; e += num_threads) {
+            const unsigned int col = e / BK;
+            const unsigned int k = e % BK;
+            const size_t x = x_base + col;
+            s_x[k][col] = (x < nx && t + k < dim) ? X[x * dim + t + k] : 0.0f;
+        }
+
+        // 2. Wait until both slices are loaded.
+        __syncthreads();
+
+        // 3. For each k, read TM values of Q and TN values of X once into
+        //    registers, then do all TM x TN multiply-adds from registers.
+        for (unsigned int k = 0; k < BK; ++k) {
+            float q_val[TM];
+            float x_val[TN];
+            for (unsigned int a = 0; a < TM; ++a) {
+                q_val[a] = s_q[k][ty + a * REG_THREADS_Y];
+            }
+            for (unsigned int b = 0; b < TN; ++b) {
+                x_val[b] = s_x[k][tx + b * REG_THREADS_X];
+            }
+            for (unsigned int a = 0; a < TM; ++a) {
+                for (unsigned int b = 0; b < TN; ++b) {
+                    dot[a][b] += q_val[a] * x_val[b];
+                }
+            }
+        }
+
+        // 4. Wait before the next iteration overwrites the slices.
+        __syncthreads();
+    }
+
+    // 5. Add the norms and write this thread's TM x TN entries.
+    for (unsigned int a = 0; a < TM; ++a) {
+        const size_t q = q_base + ty + a * REG_THREADS_Y;
+        for (unsigned int b = 0; b < TN; ++b) {
+            const size_t x = x_base + tx + b * REG_THREADS_X;
+            if (q < nq && x < nx) {
+                D[q * nx + x] = q_norms[q] + x_norms[x] - 2.0f * dot[a][b];
+            }
+        }
+    }
 }
 
 // Number of queries whose distance rows fit in the remaining device memory.
