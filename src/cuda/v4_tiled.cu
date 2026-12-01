@@ -215,8 +215,18 @@ void distances(const float* Q, const float* X, const float* q_norms, const float
 }
 
 // Number of queries whose distance rows fit in the remaining device memory.
-std::size_t pick_chunk(std::size_t query_count, std::size_t database_count) {
-    return 1;
+size_t pick_chunk(size_t query_count, size_t database_count) {
+    if (database_count == 0) {
+        return query_count;
+    }
+    size_t free_bytes = 0;
+    size_t total_bytes = 0;
+    CUDA_CHECK(cudaMemGetInfo(&free_bytes, &total_bytes));
+
+    const size_t budget = free_bytes / 10 * 8;  // leave ~20% headroom
+    const size_t row_bytes = database_count * sizeof(float);
+    const size_t chunk = std::min(budget / row_bytes, query_count);
+    return std::max<size_t>(chunk, 1);
 }
 
 void search(const float* database,
