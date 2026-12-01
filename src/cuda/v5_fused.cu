@@ -1,11 +1,13 @@
 #include "search.h"
 
-// V5 correctness-first implementation; GPU validation/performance are pending.
+// V5 correctness-first implementation. Initial k<=64 correctness and memcheck
+// passed on Euler; the expanded k/padding support below needs GPU validation.
 // V5 conventions (the shared header does not yet specify these):
 // - Host pointers, row-major vectors, sorted query-major outputs.
 // - Distance ties use the smaller database index. Inputs must be finite and
 //   squared distances must fit in FP32; no approximate/pruned search is used.
-// - Supports 1 <= k <= min(N, 64), N <= INT_MAX, and positive dimension.
+// - Supports 1 <= k <= 256, 1 <= N <= INT_MAX, and positive dimension.
+//   If k > N, remaining output slots are (-1, infinity), as in the shared test.
 // - k=0 or B=0 is a no-op. Invalid arguments throw std::invalid_argument;
 //   size overflow throws std::overflow_error; CUDA errors throw runtime_error.
 // - Allocates/copies each call and returns after copying results to the host.
@@ -30,7 +32,7 @@
 #include <string>
 
 namespace {
-constexpr int max_k = 64;
+constexpr int max_k = 256;
 constexpr std::size_t chunk_size = 1024;
 constexpr std::size_t query_batch_size = 32;
 
@@ -144,7 +146,7 @@ __global__ void merge_chunks(const float* partial_distances, const int* partial_
     }
     for (int rank = 0; rank < k; ++rank) {
         output_distances[query * k + rank] = best_distances[rank];
-        output_indices[query * k + rank] = best_indices[rank];
+        output_indices[query * k + rank] = (best_indices[rank] == INT_MAX) ? -1 : best_indices[rank];
     }
 }
 }  // namespace
@@ -156,9 +158,9 @@ void search(const float* database, const float* queries,
     if (query_count == 0 || k == 0) {
         return;
     }
-    if (database_count == 0 || dimension == 0 || k > database_count || k > max_k ||
+    if (database_count == 0 || dimension == 0 || k > max_k ||
         database_count > static_cast<std::size_t>(INT_MAX)) {
-        throw std::invalid_argument("V5 requires N <= INT_MAX, d > 0, and 1 <= k <= min(N, 64)");
+        throw std::invalid_argument("V5 requires 1 <= N <= INT_MAX, d > 0, and 1 <= k <= 256");
     }
     if (!database || !queries || !neighbor_indices || !squared_l2_distances) {
         throw std::invalid_argument("V5 requires non-null host input/output pointers");

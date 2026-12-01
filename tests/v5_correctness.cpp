@@ -52,10 +52,12 @@ void check_case(std::size_t n, std::size_t b, std::size_t d, std::size_t k, bool
         });
         for (std::size_t rank = 0; rank < k; ++rank) {
             const std::size_t output = query * k + rank;
-            if (indices[output] != expected[rank].index || distances[output] != expected[rank].distance) {
+            const Candidate reference = rank < n ? expected[rank] :
+                Candidate{std::numeric_limits<float>::infinity(), -1};
+            if (indices[output] != reference.index || distances[output] != reference.distance) {
                 std::cerr << "Mismatch: N=" << n << " B=" << b << " d=" << d << " k=" << k
                           << " query=" << query << " rank=" << rank
-                          << " expected=(" << expected[rank].index << ',' << expected[rank].distance
+                          << " expected=(" << reference.index << ',' << reference.distance
                           << ") actual=(" << indices[output] << ',' << distances[output] << ")\n";
                 throw std::runtime_error("V5 disagrees with full-sort reference");
             }
@@ -85,10 +87,10 @@ void check_arguments() {
         search(&input, &input, 1, 1, 0, 1, &output_index, &output_distance);
     });
     expect_exception<std::invalid_argument>([&] {
-        search(&input, &input, 1, 1, 1, 2, &output_index, &output_distance);
+        search(&input, &input, 0, 1, 1, 1, &output_index, &output_distance);
     });
     expect_exception<std::invalid_argument>([&] {
-        search(&input, &input, 65, 1, 1, 65, &output_index, &output_distance);
+        search(&input, &input, 257, 1, 1, 257, &output_index, &output_distance);
     });
     expect_exception<std::invalid_argument>([&] {
         search(nullptr, &input, 1, 1, 1, 1, &output_index, &output_distance);
@@ -117,7 +119,12 @@ int main() {
         check_case(1025, 3, 128, 64);   // One-element tail: padding and late winner.
         check_case(2051, 33, 33, 10);   // Three chunks and two query batches.
         check_case(2051, 3, 128, 64, true);  // Equal distances across chunks.
-        check_case(64, 2, 128, 64);     // k=N at the supported maximum.
+        check_case(64, 2, 128, 64);
+        check_case(4097, 5, 128, 100);  // Shared test's larger k and chunk tail.
+        check_case(1025, 2, 33, 256);   // Supported maximum with a padded chunk.
+        check_case(256, 2, 128, 256);   // k=N at the supported maximum.
+        check_case(50, 2, 16, 64);      // k>N: (-1, infinity) output padding.
+        check_case(1, 1, 1, 256);       // One real result, 255 padding entries.
         std::cout << "PASS: all V5 correctness cases\n";
     } catch (const std::exception& error) {
         std::cerr << "FAIL: " << error.what() << '\n';

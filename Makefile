@@ -1,4 +1,4 @@
-.PHONY: v1 v2 v3 v4 v5 v6 clean test-v3 data micro cublas
+.PHONY: v1 v2 v3 v4 v5 v6 clean test-v3 test-v5 data micro cublas
 
 # ---------------------------------------------------------------------------
 # Toolchain
@@ -69,6 +69,19 @@ $(BUILD)/test_v3: tests/test_search.cpp src/cuda/v3_naive.cu $(TOPK_SRC) $(CUDA_
 
 test-v3: $(BUILD)/test_v3
 	./$(BUILD)/test_v3
+
+$(BUILD)/test_v5: tests/v5_correctness.cpp src/cuda/v5_fused.cu include/search.h | $(BUILD)
+	$(NVCC) $(NVCCFLAGS) $(CUDA_ARCH) $(CPPFLAGS) -o $@ \
+		tests/v5_correctness.cpp src/cuda/v5_fused.cu
+
+$(BUILD)/test_v5_shared: tests/test_search.cpp src/cuda/v5_fused.cu include/search.h | $(BUILD)
+	$(NVCC) $(NVCCFLAGS) $(CUDA_ARCH) $(CPPFLAGS) -o $@ \
+		tests/test_search.cpp src/cuda/v5_fused.cu
+
+# Run only inside an authorized GPU compute allocation.
+test-v5: $(BUILD)/test_v5 $(BUILD)/test_v5_shared
+	./$(BUILD)/test_v5
+	./$(BUILD)/test_v5_shared 10000 8 128 10
 
 # --- Reference measurements (not versions) ---------------------------------
 # Roofline ceilings you can actually reach, and the cuBLAS GEMM baseline.
