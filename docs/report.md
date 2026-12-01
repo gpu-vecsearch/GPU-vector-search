@@ -91,3 +91,84 @@ sbatch slurm/v3_test.sbatch                         # correctness test
 sbatch --export=ALL,VERSION=v3 slurm/bench.sbatch   # benchmark sweep -> results/benchmark.csv
 sbatch slurm/ncu.sbatch                             # Nsight Compute -> results/ncu/, results/roofline.csv
 ```
+
+## v5: Fused CUDA top-k
+
+V5 computes squared L2 distances and retains candidates in the same kernel, so
+it never writes the full query-by-database distance matrix. The current design
+is a correctness-first baseline: distances use warp shuffles, while insertion
+selection and the final merge are serial within each block. Parallel selection,
+profiling, and a full query-batch sweep remain work in progress.
+
+Code: [`src/cuda/v5_fused.cu`](../src/cuda/v5_fused.cu). Tests:
+[`tests/v5_correctness.cpp`](../tests/v5_correctness.cpp) and the shared
+[`tests/test_search.cpp`](../tests/test_search.cpp), linked against V5.
+
+### Design and memory
+
+One 32-thread block handles a query and a database chunk of up to 1,024 vectors.
+Each lane accumulates dimensions spaced 32 apart, then five shuffle reductions
+produce the distance in lane 0. Lane 0 immediately inserts the candidate into
+a sorted shared-memory top-k list. Distances that cannot improve this list are
+discarded. Ties use the smaller database index.
+
+Each chunk writes only its top-k distances and indices. A second kernel merges
+these lists per query, using one thread per block in this initial design. This
+is exact under the same ordering: a candidate discarded from a chunk already
+has k candidates ahead of it in that chunk, so it cannot enter the global top-k.
+
+At most 32 queries are processed per internal batch. For N=1,000,000 and k=10,
+the partial lists contain 32 * 977 * 10 distance/index pairs, approximately
+2.39 MiB. The corresponding dense FP32 distance matrix alone would occupy
+approximately 122.07 MiB. These figures exclude inputs, final outputs, and
+per-block shared state. No database-vector reuse across queries is implemented
+yet, so eliminating the distance matrix alone does not establish a speedup.
+
+The host wrapper owns allocations and transfers and returns after copying
+results back. Thus the shared driver's median latency includes transfers and
+allocation, as it does for V3.
+
+### Verified initial correctness and memory checks
+
+Euler job 129868 passed all 18 original generated-data cases and argument checks.
+Job 129960 repeated those cases under Compute Sanitizer's default memory check
+with `ERROR SUMMARY: 0 errors`. Cases covered dimension tails, distance ties,
+chunk tails, and internal query batching. These checks applied to the initial
+k<=64 version; they do not by themselves validate later source changes or all
+possible inputs.
+
+The next compatibility stage expands support to k<=256 and pads k>N outputs
+with index -1 and infinite distance. Its added tests and shared-driver execution
+still require a new Euler run; this expansion is not yet GPU-validated.
+
+### Initial SIFT1M measurements
+
+Job 136962 ran on euler03 with an NVIDIA RTX 4000 Ada Generation (20 GB),
+N=1,000,000, d=128, and k=10. Each row is the median of five timed calls after
+one untimed warm-up. These measurements precede the expanded-k stage.
+
+| Batch | Median latency (ms) | Throughput (queries/s) | recall@10 | Tie-aware recall@10 |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 32.720 | 30.6 | 1.0000 | 1.0000 |
+| 10 | 45.318 | 220.7 | 1.0000 | 1.0000 |
+| 100 | 180.314 | 554.6 | 0.9990 | 1.0000 |
+
+The batch-100 log reports one missing ground-truth ID caused by an equal-distance
+tie, zero farther neighbors, and zero invalid/duplicate IDs. Consequently the
+plain recall shortfall in this run does not indicate a distance-ranking error.
+
+Compiler provenance needs care: job 136962 loaded CUDA 13.0 but reported
+`make: Nothing to be done for 'v5'`. The preceding recorded build, SFF job
+136949, compiled that binary with CUDA 11.8. Treat this sweep as using the reused
+binary, rather than claiming it was rebuilt with CUDA 13.0. Future validation
+and benchmark stages must force a rebuild when changing toolkit or flags.
+
+A separate initial Ada run (job 136808 on euler01, explicitly compiled with
+CUDA 13.0) recorded 32.800 ms at batch 1 and tie-aware recall 1.0. An SFF run
+(job 136949 on euler04, CUDA 11.8) recorded 38.351 ms at batch 1 with tie-aware
+recall 1.0. The SFF row is stored separately under `results/sff/` and must not
+be combined with regular-Ada rows for version-to-version speedup claims.
+
+Batch 1,000/10,000 results, k=100 validation, controlled performance comparisons,
+and V5 roofline counters have not yet been collected. No optimization speedup
+or roofline conclusion is claimed from these initial measurements.
