@@ -1,7 +1,7 @@
 #include "search.h"
 
-// V5 correctness-first implementation. Initial k<=64 correctness and memcheck
-// passed on Euler; the expanded k/padding support below needs GPU validation.
+// V5 correctness-first implementation. Generated-data tests, the shared test
+// driver, and memcheck passed with CUDA 13 on Euler (job 136990).
 // V5 conventions (the shared header does not yet specify these):
 // - Host pointers, row-major vectors, sorted query-major outputs.
 // - Distance ties use the smaller database index. Inputs must be finite and

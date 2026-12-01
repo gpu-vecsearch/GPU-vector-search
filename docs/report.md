@@ -137,9 +137,13 @@ chunk tails, and internal query batching. These checks applied to the initial
 k<=64 version; they do not by themselves validate later source changes or all
 possible inputs.
 
-The next compatibility stage expands support to k<=256 and pads k>N outputs
-with index -1 and infinite distance. Its added tests and shared-driver execution
-still require a new Euler run; this expansion is not yet GPU-validated.
+The compatibility stage expands support to k<=256 and pads k>N outputs with
+index -1 and infinite distance. Job 136990 freshly compiled source revision
+`db53440` with CUDA 13.0 and passed all 23 V5 generated-data cases plus argument
+checks. All four shared-driver cases passed with zero index or distance
+mismatches, including k=100 and k>N. Compute Sanitizer repeated the 23 V5 cases
+and reported zero errors. The durable summary is in
+[`results/v5_validation.csv`](../results/v5_validation.csv).
 
 ### Initial SIFT1M measurements
 
@@ -169,6 +173,23 @@ CUDA 13.0) recorded 32.800 ms at batch 1 and tie-aware recall 1.0. An SFF run
 recall 1.0. The SFF row is stored separately under `results/sff/` and must not
 be combined with regular-Ada rows for version-to-version speedup claims.
 
-Batch 1,000/10,000 results, k=100 validation, controlled performance comparisons,
-and V5 roofline counters have not yet been collected. No optimization speedup
-or roofline conclusion is claimed from these initial measurements.
+Batch 1,000/10,000 results, SIFT1M validation at k=100, controlled performance
+comparisons, and V5 roofline counters have not yet been collected. No
+optimization speedup or roofline conclusion is claimed from these initial
+measurements.
+
+### Reproducing the controlled V5 baseline
+
+Submit from the repository root with the dataset already present:
+
+```bash
+sbatch --export=ALL,LABEL=v5-serial,RESULTS_DIR=results/v5_serial slurm/v5_bench.sbatch
+```
+
+This V5-owned script retains the team's regular-Ada GPU check and node
+exclusions, pins CUDA 13.0, forces a rebuild, and records the source revision
+and run output under the selected results directory. Defaults cover all five
+query batches (1, 10, 100, 1,000, 10,000), k=10 and k=100, and five timed calls
+after the shared driver's default one warm-up call. The archived `v5-serial`
+baseline can then be compared with a later selection implementation without
+silently overwriting its measurements.
