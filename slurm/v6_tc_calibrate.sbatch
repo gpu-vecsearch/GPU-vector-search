@@ -2,7 +2,9 @@
 #SBATCH --job-name=v6-tc-calibrate
 #SBATCH --partition=instruction
 #SBATCH --gres=gpu:1
-#SBATCH --exclude=euler145   # no GPU; the team runs on the RTX 4000 SFF Ada nodes (euler01, euler04)
+#SBATCH --exclude=euler145   # no GPU
+# euler01 is not excluded: its GPUs are a mix of RTX 4000 Ada and RTX 4000 SFF Ada,
+# and slurm/require_gpu.sh stops the job (nothing run) if it gets an SFF card.
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=4
 #SBATCH --mem=8G
@@ -21,7 +23,6 @@ set -uo pipefail
 cd "$SLURM_SUBMIT_DIR"
 
 module load nvidia/cuda   # ncu ships with the CUDA toolkit
-REQUIRE_GPU="${REQUIRE_GPU:-NVIDIA RTX 4000 SFF Ada Generation}"
 source slurm/require_gpu.sh || exit 3
 
 echo "job $SLURM_JOB_ID on $(hostname)"
