@@ -1,4 +1,4 @@
-.PHONY: v1 v2 v3 v4 v5 v6 clean test-v3 test-v5 data micro cublas
+.PHONY: v1 v2 v3 v4 v5 v6 clean test-v3 test-v4 test-v5 data micro cublas
 
 # ---------------------------------------------------------------------------
 # Toolchain
@@ -31,7 +31,7 @@ CUDA_HEADERS := include/topk.cuh include/cuda_check.cuh
 v1: $(BUILD)/bench_v1
 v2: $(BUILD)/bench_v2
 v3: $(BUILD)/bench_v3 $(BUILD)/test_v3
-v4: $(BUILD)/bench_v4
+v4: $(BUILD)/bench_v4 $(BUILD)/test_v4
 v5: $(BUILD)/bench_v5
 v6: $(BUILD)/bench_v6
 
@@ -69,6 +69,13 @@ $(BUILD)/test_v3: tests/test_search.cpp src/cuda/v3_naive.cu $(TOPK_SRC) $(CUDA_
 
 test-v3: $(BUILD)/test_v3
 	./$(BUILD)/test_v3
+
+$(BUILD)/test_v4: tests/test_search.cpp src/cuda/v4_tiled.cu $(TOPK_SRC) $(CUDA_HEADERS) include/search.h | $(BUILD)
+	$(NVCC) $(NVCCFLAGS) $(CUDA_ARCH) $(CPPFLAGS) -o $@ \
+		tests/test_search.cpp src/cuda/v4_tiled.cu $(TOPK_SRC)
+
+test-v4: $(BUILD)/test_v4
+	./$(BUILD)/test_v4
 
 $(BUILD)/test_v5: tests/v5_correctness.cpp src/cuda/v5_fused.cu include/search.h | $(BUILD)
 	$(NVCC) $(NVCCFLAGS) $(CUDA_ARCH) $(CPPFLAGS) -o $@ \
