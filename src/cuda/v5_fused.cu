@@ -1,8 +1,8 @@
 #include "search.h"
 
-// V5 fused distances and top-k. The prior serial-merge version passed generated
-// tests, the shared driver and memcheck (job 136990), then the complete SIFT1M
-// sweep (job 137051). This warp-merge revision still needs GPU validation.
+// V5 fused distances and top-k. Warp merging passed the 26-case generated suite,
+// shared driver and memcheck with CUDA 13 (Euler job 137056). Its SIFT1M
+// sweep and performance comparison with the serial merge are still pending.
 // V5 conventions (the shared header does not yet specify these):
 // - Host pointers, row-major vectors, sorted query-major outputs.
 // - Distance ties use the smaller database index. Inputs must be finite and

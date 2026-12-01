@@ -99,7 +99,8 @@ it never writes the full query-by-database distance matrix. The current design
 started as a correctness-first baseline: distances use warp shuffles, while
 insertion selection and the final merge were serial within each block. The
 measured serial baseline is described below. A follow-up warp merge is now
-implemented, with its GPU correctness and performance validation still pending.
+implemented and has passed generated-data correctness and memory checks;
+its SIFT1M and performance validation are still pending.
 
 Code: [`src/cuda/v5_fused.cu`](../src/cuda/v5_fused.cu). Tests:
 [`tests/v5_correctness.cpp`](../tests/v5_correctness.cpp) and the shared
@@ -202,7 +203,9 @@ and an independently validated optimization speedup remain pending.
 
 ### Reproducing the controlled V5 baseline
 
-Submit from the repository root with the dataset already present:
+The serial implementation is revision `83b27a9`. To reproduce it, use a separate
+checkout at that revision with the dataset available, and submit from its
+repository root. The `v5-serial` label identifies that implementation:
 
 ```bash
 sbatch --export=ALL,LABEL=v5-serial,RESULTS_DIR=results/v5_serial slurm/v5_bench.sbatch
@@ -216,7 +219,7 @@ after the shared driver's default one warm-up call. The archived `v5-serial`
 baseline can then be compared with a later selection implementation without
 silently overwriting its measurements.
 
-### Warp-level hierarchical merge (validation pending)
+### Warp-level hierarchical merge
 
 The next version changes only the merge of sorted chunk lists. A 32-thread
 warp merges up to 32 lists: each lane caches one list's head, five shuffle
@@ -235,6 +238,11 @@ remain unchanged. Additional launches and allocations can offset a kernel
 improvement, so an end-to-end speedup must be measured rather than assumed.
 
 Three additional generated-data cases exercise exactly 32 lists, 33 lists, and
-1,025 lists (three merge levels). These new cases, the existing tests, memory
-checks, and a repeated SIFT1M sweep are required before treating this revision
-as validated or replacing the serial baseline in final results.
+1,025 lists (three merge levels). Job 137056 freshly compiled source revision
+`29c4011` with CUDA 13.0. All 26 V5 generated-data cases and argument checks
+passed, as did all four shared-driver cases with zero index/distance mismatches.
+Compute Sanitizer repeated all 26 V5 cases and reported zero errors. Slurm
+recorded COMPLETED, exit code 0:0, and elapsed time 12 seconds for the job.
+These tests validate the selection hierarchy on the covered cases; the small
+driver's timings are not performance measurements. A repeated SIFT1M sweep
+is still required before claiming a speedup or selecting final results.
