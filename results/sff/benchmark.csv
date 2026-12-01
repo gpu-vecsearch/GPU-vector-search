@@ -1,0 +1,2 @@
+version,batch,k,latency_ms,throughput_qps,recall_at_k
+v5-sff-baseline,1,10,38.351,26.1,1.0000
