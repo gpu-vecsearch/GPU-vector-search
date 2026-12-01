@@ -2,7 +2,48 @@
 
 ## Build and run on Euler
 
-TODO: document the Euler modules, build commands, dataset setup, and benchmark invocation.
+**1. Get SIFT1M** (once, on a login node — compute nodes may not have internet):
+
+```bash
+bash scripts/get_sift1m.sh        # downloads to data/sift/ and checks file sizes
+```
+
+**2. Benchmark a version** (submit from the repo root):
+
+```bash
+mkdir -p results
+sbatch --export=ALL,VERSION=v3 slurm/bench.sbatch
+# options: BATCHES="1 100 10000"  KS="10 100"  REPEAT=5
+```
+
+The job builds `build/bench_v3`, runs it for each batch size and k, and appends one row per run to `results/benchmark.csv`:
+
+```text
+version,batch,k,latency_ms,throughput_qps,recall_at_k
+```
+
+Commit the CSV rows; the Slurm `.out`/`.err` logs are git-ignored.
+
+**Running the driver by hand** (inside a GPU job, e.g. `srun -p instruction --gres=gpu:1 --pty bash`, then `module load nvidia/cuda`):
+
+```bash
+make v3                                   # build/bench_v3 and build/test_v3
+./build/bench_v3 --batch 1000 --k 10      # --repeat 5 --warmup 1 --no-csv --version LABEL
+```
+
+The log also prints a **tie-aware recall** (not written to the CSV): a returned neighbor counts as correct if it is exactly as close as the k-th ground-truth neighbor. SIFT1M has duplicate vectors, so an exact search can score slightly below 1.0 on plain recall@k purely from ties; the log line says how many misses are ties versus real errors.
+
+Each version links the same driver (`bench/bench.cpp`) against its own `search()`; `make vN` builds `build/bench_vN`. Latency is the median of `--repeat` timed calls after `--warmup` untimed ones. Because `search()` takes host pointers, GPU timings include copying the database to the device.
+
+**Correctness test** for v3 (random data, exact match against CPU brute force): `sbatch slurm/v3_test.sbatch`.
+
+**Roofline profiling** (Nsight Compute): `sbatch slurm/ncu.sbatch` profiles v3 (`--export=ALL,VERSION=v4,BATCH=1000` for others). It writes `results/ncu/<tag>_raw.csv` (commit it) and a `.ncu-rep` report for the Nsight Compute GUI (git-ignored), then runs `python3 scripts/roofline.py`, which turns every raw CSV into `results/roofline.csv`: arithmetic intensity, achieved GFLOP/s and GB/s, and % of the roof per kernel.
+
+**Baselines and ceilings** (FAISS GPU, cuBLAS GEMM, bandwidth/FMA microbenchmarks): `bash scripts/setup_faiss.sh` once on a login node, then `sbatch slurm/baselines.sbatch`. See [baselines/README.md](baselines/README.md) for what each measures and how to compare fairly.
+
+**Plots:** `python3 scripts/plot.py` (with matplotlib, e.g. `$HOME/.venvs/vecsearch-faiss/bin/python scripts/plot.py` after `setup_faiss.sh`) writes `results/plots/`: throughput vs batch for every version and FAISS, the roofline, v2 thread scaling, and cuBLAS GEMM. Figures with no data yet are skipped. For v2 scaling, record each thread count as its own label: `OMP_NUM_THREADS=8 ./build/bench_v2 --version v2-t8`.
+
+Set `CUDA_ARCH` to target one GPU, e.g. `make v3 CUDA_ARCH=-arch=sm_89`.
 
 ## Versions
 
@@ -10,9 +51,9 @@ TODO: document the Euler modules, build commands, dataset setup, and benchmark i
 | --- | --- | --- |
 | v1 | Serial CPU | TODO |
 | v2 | OpenMP CPU | TODO |
-| v3 | Naive CUDA | In Progress |
-| v4 | Tiled CUDA | TODO |
-| v5 | Fused CUDA | TODO |
+| v3 | Naive CUDA | Done |
+| v4 | Tiled CUDA | In Progress |
+| v5 | Fused CUDA | In Progress |
 | v6 | WMMA CUDA | TODO |
 
 ## Results
