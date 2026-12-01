@@ -125,6 +125,9 @@ int main() {
         check_case(256, 2, 128, 256);   // k=N at the supported maximum.
         check_case(50, 2, 16, 64);      // k>N: (-1, infinity) output padding.
         check_case(1, 1, 1, 256);       // One real result, 255 padding entries.
+        check_case(32768, 2, 7, 100);   // Exactly 32 chunk lists: one merge level.
+        check_case(32769, 2, 7, 100);   // 33 lists: second level and inactive lanes.
+        check_case(1048577, 1, 1, 10, true);  // 1025 lists: three levels, tied heads.
         std::cout << "PASS: all V5 correctness cases\n";
     } catch (const std::exception& error) {
         std::cerr << "FAIL: " << error.what() << '\n';

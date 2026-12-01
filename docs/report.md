@@ -96,9 +96,10 @@ sbatch slurm/ncu.sbatch                             # Nsight Compute -> results/
 
 V5 computes squared L2 distances and retains candidates in the same kernel, so
 it never writes the full query-by-database distance matrix. The current design
-is a correctness-first baseline: distances use warp shuffles, while insertion
-selection and the final merge are serial within each block. Parallel selection,
-profiling, and a full query-batch sweep remain work in progress.
+started as a correctness-first baseline: distances use warp shuffles, while
+insertion selection and the final merge were serial within each block. The
+measured serial baseline is described below. A follow-up warp merge is now
+implemented, with its GPU correctness and performance validation still pending.
 
 Code: [`src/cuda/v5_fused.cu`](../src/cuda/v5_fused.cu). Tests:
 [`tests/v5_correctness.cpp`](../tests/v5_correctness.cpp) and the shared
@@ -112,8 +113,8 @@ produce the distance in lane 0. Lane 0 immediately inserts the candidate into
 a sorted shared-memory top-k list. Distances that cannot improve this list are
 discarded. Ties use the smaller database index.
 
-Each chunk writes only its top-k distances and indices. A second kernel merges
-these lists per query, using one thread per block in this initial design. This
+Each chunk writes only its top-k distances and indices. In the measured baseline,
+a second kernel merges these lists per query, using one thread per block. This
 is exact under the same ordering: a candidate discarded from a chunk already
 has k candidates ahead of it in that chunk, so it cannot enter the global top-k.
 
@@ -214,3 +215,26 @@ query batches (1, 10, 100, 1,000, 10,000), k=10 and k=100, and five timed calls
 after the shared driver's default one warm-up call. The archived `v5-serial`
 baseline can then be compared with a later selection implementation without
 silently overwriting its measurements.
+
+### Warp-level hierarchical merge (validation pending)
+
+The next version changes only the merge of sorted chunk lists. A 32-thread
+warp merges up to 32 lists: each lane caches one list's head, five shuffle
+argmin steps choose the smallest distance/index pair, and only the owning lane
+advances. Lane 0 writes that winner. This repeats k times. Padding lanes keep
+infinite distance and INT_MAX as their internal sentinel and participate in
+every shuffle; only the final output translates missing indices to -1.
+
+Independent groups merge in parallel, and the process repeats until one list
+remains. For SIFT1M, 977 lists become 31, then one. This uses no per-candidate
+shifting in the merge and replaces the single serial merge block per query
+with two levels of warp work. It adds a scratch buffer for at most
+batch * ceil(chunks/32) * k distance/index pairs, then alternates with the
+original partial buffer. Chunk-local distance calculation and serial insertion
+remain unchanged. Additional launches and allocations can offset a kernel
+improvement, so an end-to-end speedup must be measured rather than assumed.
+
+Three additional generated-data cases exercise exactly 32 lists, 33 lists, and
+1,025 lists (three merge levels). These new cases, the existing tests, memory
+checks, and a repeated SIFT1M sweep are required before treating this revision
+as validated or replacing the serial baseline in final results.
