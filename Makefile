@@ -25,6 +25,8 @@ BENCH_SRC := bench/bench.cpp $(COMMON_SRC)
 BENCH_DEPS := $(BENCH_SRC) include/search.h include/fvecs.h include/recall.h include/timer.h
 TOPK_SRC := src/cuda/topk.cu
 CUDA_HEADERS := include/topk.cuh include/cuda_check.cuh
+CPU_TOPK_SRC := src/common/cpu_topk.cpp
+CPU_HEADERS := include/cpu_topk.h
 
 # `make vN` builds the benchmark binary build/bench_vN (plus tests, if any).
 # Each binary links bench.cpp with exactly one version's search().
@@ -39,8 +41,8 @@ $(BUILD):
 	mkdir -p $(BUILD)
 
 # --- CPU versions ----------------------------------------------------------
-$(BUILD)/bench_v1: $(BENCH_DEPS) src/cpu/v1_serial.cpp | $(BUILD)
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -DBENCH_VERSION='"v1"' -o $@ $(BENCH_SRC) src/cpu/v1_serial.cpp
+$(BUILD)/bench_v1: $(BENCH_DEPS) src/cpu/v1_serial.cpp $(CPU_TOPK_SRC) $(CPU_HEADERS) | $(BUILD)
+	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -DBENCH_VERSION='"v1"' -o $@ $(BENCH_SRC) src/cpu/v1_serial.cpp $(CPU_TOPK_SRC)
 
 $(BUILD)/bench_v2: $(BENCH_DEPS) src/cpu/v2_omp.cpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -fopenmp $(CPPFLAGS) -DBENCH_VERSION='"v2"' -o $@ $(BENCH_SRC) src/cpu/v2_omp.cpp
