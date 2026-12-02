@@ -1,0 +1,57 @@
+#!/bin/bash
+#SBATCH --job-name=v6-nsys
+#SBATCH --partition=instruction
+#SBATCH --gres=gpu:1
+#SBATCH --exclude=euler145   # no GPU
+# euler01/euler04 are not excluded: their GPUs are a mix of RTX 4000 Ada and
+# RTX 4000 SFF Ada, and slurm/require_gpu.sh stops the job (nothing run) on an SFF card.
+#SBATCH --ntasks=1
+#SBATCH --cpus-per-task=4
+#SBATCH --mem=8G
+#SBATCH --time=00:20:00
+#SBATCH --output=results/%x-%j.out
+#SBATCH --error=results/%x-%j.err
+
+# Where does one v6 search() call spend its time? Nsight Systems traces a single
+# call per batch size and prints per-kernel GPU time (WMMA distance, top-k, FP16
+# conversion, norms), per-copy time (database/query upload, result download) and
+# CUDA API time (cudaMalloc/cudaFree, synchronization).
+#
+# The .nsys-rep/.sqlite reports go to node-local temp space and are deleted:
+# only the printed tables are kept, in the .out log.
+#
+# Submit from the repo root: sbatch slurm/v6_nsys.sbatch
+#   options: --export=ALL,BATCHES="1 1000 10000",K=10
+set -euo pipefail
+: "${SLURM_JOB_ID:?Submit this script with sbatch}"
+cd "$SLURM_SUBMIT_DIR"
+
+BATCHES="${BATCHES:-1 1000 10000}"
+K="${K:-10}"
+
+module load nvidia/cuda   # nsys ships with the CUDA toolkit
+source slurm/require_gpu.sh   # stop if this is not the RTX 4000 Ada our results use
+
+echo "job $SLURM_JOB_ID on $(hostname)"
+nvidia-smi --query-gpu=name,compute_cap --format=csv || true
+command -v nsys >/dev/null || { echo "nsys not found after 'module load nvidia/cuda'" >&2; exit 1; }
+nsys --version
+
+make v6
+VERIFY_ONLY=1 bash scripts/get_sift1m.sh
+
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/v6-nsys-$SLURM_JOB_ID-XXXX")"
+trap 'rm -rf "$WORK"' EXIT
+
+for b in $BATCHES; do
+    echo
+    echo "================ v6 batch=$b k=$K: one search() call ================"
+    # --warmup 0 --repeat 1: exactly one search() call in the trace, so every
+    # row below belongs to that call. (CUDA context creation shows up only in
+    # the API table, not in the GPU tables.)
+    nsys profile --trace=cuda --sample=none --cpuctxsw=none --force-overwrite=true \
+        -o "$WORK/v6_b$b" \
+        ./build/bench_v6 --batch "$b" --k "$K" --warmup 0 --repeat 1 --no-csv
+    nsys stats --force-export=true --report cuda_gpu_kern_sum,cuda_gpu_mem_time_sum,cuda_gpu_mem_size_sum,cuda_api_sum \
+        "$WORK/v6_b$b.nsys-rep"
+done
