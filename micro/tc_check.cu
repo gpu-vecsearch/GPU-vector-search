@@ -54,17 +54,24 @@ __global__ void wmma_throughput_kernel(int iters, float* out) {
     wmma::fill_fragment(fa, __float2half(0.001f * (threadIdx.x & 7)));
     wmma::fill_fragment(fb, __float2half(0.001f));
 #pragma unroll
-    for (int c = 0; c < kAccs; ++c) wmma::fill_fragment(acc[c], 0.0f);
+    // Different start values keep the compiler from merging identical chains.
+    for (int c = 0; c < kAccs; ++c) wmma::fill_fragment(acc[c], static_cast<float>(c));
 
     for (int i = 0; i < iters; ++i) {
 #pragma unroll
         for (int c = 0; c < kAccs; ++c) wmma::mma_sync(acc[c], fa, fb, acc[c]);
     }
 
-    // Keep the chains live: sum one element of each accumulator per lane.
+    // Keep the chains live: sum EVERY element of each accumulator. On sm_80+
+    // a 16x16x16 mma_sync is two HMMA.16816 instructions, each producing 8 of
+    // the 16 output columns; reading only some elements lets the compiler
+    // delete the HMMA whose outputs are unused (this kernel then measured half
+    // the work it counted, i.e. 2x too many GFLOP/s).
     float sum = 0.0f;
 #pragma unroll
-    for (int c = 0; c < kAccs; ++c) sum += acc[c].x[0];
+    for (int c = 0; c < kAccs; ++c)
+#pragma unroll
+        for (int e = 0; e < acc[c].num_elements; ++e) sum += acc[c].x[e];
     out[blockIdx.x * blockDim.x + threadIdx.x] = sum;
 }
 
