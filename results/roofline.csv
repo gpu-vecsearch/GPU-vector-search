@@ -7,3 +7,6 @@ v4-simple,v4-simple_b1000_k10,topk_rows_kernel<16>,1,16.42,0,4.051,0,0,246.6,1.8
 v4,v4_b1000_k10,row_norms_kernel,2,1.559,0.3854,0.5176,0.7446,247.1,331.9,1.843e+04,341.7,53.94,memory,97.14,0.5376,0.7168,18.04,65.47,NVIDIA RTX 4000 Ada Generation
 v4,v4_b1000_k10,dist_regtile_kernel,1,73.28,265.2,12.25,21.65,3618,167.2,1.843e+04,341.7,53.94,memory,48.92,18.68,14.2,94.89,48.92,NVIDIA RTX 4000 Ada Generation
 v4,v4_b1000_k10,topk_rows_kernel<16>,1,16.52,0,4.051,0,0,245.2,1.843e+04,341.7,53.94,memory,0,10.31,0,44.55,71.76,NVIDIA RTX 4000 Ada Generation
+v4,v4_b10_k10,row_norms_kernel,2,1.556,0.385,0.5171,0.7445,247.4,332.3,1.837e+04,341.7,53.75,memory,97.24,0.5371,0.7168,13.54,49.19,NVIDIA RTX 4000 Ada Generation
+v4,v4_b10_k10,dist_regtile_kernel,1,4.562,16.47,0.5547,29.68,3610,121.6,1.823e+04,341.7,53.34,memory,35.59,0.5782,28.48,95.91,35.59,NVIDIA RTX 4000 Ada Generation
+v4,v4_b10_k10,topk_rows_kernel<16>,1,2.137,0,0.04068,0,0,19.04,1.84e+04,341.7,53.85,memory,0,0.08224,0,3.37,5.57,NVIDIA RTX 4000 Ada Generation
