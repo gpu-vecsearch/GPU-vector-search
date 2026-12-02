@@ -165,3 +165,120 @@ sbatch slurm/v3_test.sbatch                         # correctness test
 sbatch --export=ALL,VERSION=v3 slurm/bench.sbatch   # benchmark sweep -> results/benchmark.csv
 sbatch slurm/ncu.sbatch                             # Nsight Compute -> results/ncu/, results/roofline.csv
 ```
+
+## v4: Tiled CUDA
+
+v4 computes distances as a matrix product, ‖q − x‖² = ‖q‖² − 2 q·x + ‖x‖², so the expensive part is C = Q·Xᵀ, and computes that product with a shared-memory tiled GEMM. Each database slice loaded on-chip now serves 64 queries instead of one. Top-k selection is unchanged from v3. v4 is exact, up to 26× faster than v3 at large batches, and moves the distance kernel from 0.74 to 21.7 FLOP/byte on the roofline.
+
+Code: [`src/cuda/v4_tiled.cu`](../src/cuda/v4_tiled.cu), [`src/cuda/topk.cu`](../src/cuda/topk.cu) (shared with v3), test [`tests/test_search.cpp`](../tests/test_search.cpp).
+
+### Design
+
+**Norms.** `row_norms_kernel` computes ‖x‖² for every database vector and ‖q‖² for every query, once per `search()` call. One warp handles one vector: each lane sums every 32nd element and the lanes combine their sums with warp shuffles.
+
+**Distance kernel (default: register-blocked).** `dist_regtile_kernel` computes a 64 × 64 tile of the distance matrix (64 queries × 64 database vectors) per block of 16 × 16 threads. It walks the 128 dimensions in steps of 16:
+
+1. The block loads a 64 × 16 slice of the queries and a 64 × 16 slice of the database into shared memory. Consecutive threads read consecutive floats, so the loads are coalesced. The slices are stored transposed and padded by one float to avoid bank conflicts.
+2. Each thread reads 4 query values and 4 database values from shared memory into registers and performs all 4 × 4 = 16 multiply-adds from registers. Every value read from shared memory therefore feeds 4 multiply-adds.
+3. After the last slice, each thread writes its 16 outputs as ‖q‖² + ‖x‖² − 2·(q·x).
+
+A thread's 4 × 4 outputs are spread out (rows ty + 16a, columns tx + 16b) rather than contiguous, which keeps shared-memory reads conflict-free and each warp's stores contiguous. Fixed-size loops are fully unrolled so the 16 accumulators stay in registers. The compiler reports 64–66 registers per thread, 0 bytes of spills and 8.3 KB of shared memory. Registers limit the kernel to 3 blocks (768 threads) per SM.
+
+**Distance kernel (comparison: simple tiling).** Building with `-DV4_SIMPLE_TILING` (`make v4-simple`) uses `dist_tiled_kernel` instead: the textbook 32 × 32 shared-memory tile with one output per thread. Each value loaded from global memory is reused 32 times, but every multiply-add needs two shared-memory reads. It uses 32–40 registers per thread with no spills. We keep it to measure what register blocking adds.
+
+**Top-k and memory limit.** As in v3, the distance kernel writes a chunk of the B × N matrix to global memory and `topk_rows_device` (one block of 256 threads per query) selects the k smallest per row. The chunk size uses the same rule as v3: the number of distance rows that fit in 80% of free device memory.
+
+**Exactness of the expanded form.** Expanding the square can lose precision when ‖q‖² + ‖x‖² is much larger than the distance. SIFT1M components are integers from 0 to 255 and d = 128, so every norm, dot product and partial sum is an integer below 2²⁴ and is exact in FP32. The expanded form therefore gives bit-identical distances to the direct form on this data.
+
+### Correctness
+
+**Unit test.** `tests/test_search.cpp` (the same test as v3) passes for both kernels on the RTX 4000 Ada, with exact matches of indices and distances, including tie order. The cases cover dimensions that are not a multiple of the tile (d = 7, 16), database sizes that are not a multiple of 64 (N = 50, 1,000, 4,097), fewer queries than a tile (B = 2, 3, 5), k across the template buckets, and N = 200,000 with B = 128 and B = 1,024.
+
+**SIFT1M.** recall@10 is identical to v3's at every batch size: 1.0000 for 1 and 10 queries, 0.9990 for 100, and 0.9994 for 1,000 and 10,000. The tie-aware recall is 1.0000 at every batch size, for both kernels:
+
+| Batch | recall@10 | tie-aware recall@10 | misses | misses at exactly the 10th true distance | misses farther |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 1.0000 | 1.0000 | 0 | 0 | 0 |
+| 10 | 1.0000 | 1.0000 | 0 | 0 | 0 |
+| 100 | 0.9990 | 1.0000 | 1 | 1 | 0 |
+| 1,000 | 0.9994 | 1.0000 | 6 | 6 | 0 |
+| 10,000 | 0.9994 | 1.0000 | 56 | 56 | 0 |
+
+These are the same misses as v3's, so v4 is exact up to distance ties.
+
+### Performance
+
+Same setup as v3: SIFT1M, k = 10, RTX 4000 Ada, median of 5 timed `search()` calls after one warm-up, including host–device transfers.
+
+| Batch | v3 | v4-simple | v4 | v4 vs v3 | v4 vs v4-simple | FAISS end-to-end |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 35.1 ms | 37.8 ms | 37.3 ms | 0.94× | 1.01× | 36.7 ms |
+| 10 | 57.7 ms | 38.3 ms | 37.2 ms | 1.5× | 1.03× | 36.1 ms |
+| 100 | 285.1 ms | 59.0 ms | 46.9 ms | 6.1× | 1.26× | 37.6 ms |
+| 1,000 | 2.57 s | 268.8 ms | 168.3 ms | 15.2× | 1.60× | 64.4 ms |
+| 10,000 | 24.9 s | 1.93 s | 954.5 ms | 26.1× | 2.02× | 353.9 ms |
+
+In throughput, v4 goes from 26.8 queries/s at one query to 10,476 queries/s at 10,000, where v3 levels off at about 400.
+
+- **The speedup grows with the batch.** Each database tile loaded on-chip is reused by 64 queries, so the more queries there are, the less database traffic each one costs. v3 pays a full pass over the database per query at every batch size.
+- **At 1–10 queries the database copy dominates.** All versions, including FAISS end-to-end, take about 36 ms there, which is the ~30 ms fixed cost of copying 512 MB to the GPU (see Baselines). v4 is 2.2 ms slower than v3 at one query. Most of that is computing the norms of all 1M database vectors (about 1.5 ms in the profile below), which v3 does not need.
+- **Register blocking matters more as the GEMM grows.** v4 and v4-simple are equal at small batches and v4 is 2.0× faster at 10,000 queries, where the distance kernel dominates.
+- **FAISS end-to-end is still 2.6–2.7× faster** at 1,000–10,000 queries. The roofline below shows why.
+
+### Roofline analysis
+
+We profiled one `search()` call on 1,000 queries for each kernel variant (`slurm/ncu.sbatch`), at base clocks as for v3.
+
+| | v4 distance (register-blocked) | v4-simple distance | Top-k | Norms (2 launches) |
+| --- | ---: | ---: | ---: | ---: |
+| Time | 73.3 ms | 217.8 ms | 16.5 ms | 1.6 ms |
+| FP32 operations | 265.2 GFLOP | 265.2 GFLOP | ~0 | 0.39 GFLOP |
+| DRAM traffic | 12.3 GB | 20.5 GB | 4.05 GB | 0.52 GB |
+| Arithmetic intensity | 21.7 FLOP/byte | 12.9 FLOP/byte | — | 0.74 FLOP/byte |
+| Achieved compute | 3,618 GFLOP/s (19.6% of peak) | 1,218 GFLOP/s (6.6%) | — | — |
+| Achieved DRAM bandwidth | 167.2 GB/s (49%) | 94.2 GB/s (28%) | 245.2 GB/s (72%) | 332 GB/s (97%) |
+| SM throughput (% of peak) | 94.9% | 73.9% | 44.6% | 18.2% |
+
+In v4, the distance kernel takes 80% of the GPU time, top-k 18% and the norms 2%.
+
+The counters match the design:
+
+- **FLOPs.** 2 × B × N × d = 256 GFLOP for 1,000 queries. The kernel computes 1,024 query rows because 1,000 is not a multiple of the 64-row tile: 2 × 1,024 × 10⁶ × 128 = 262 GFLOP. Adding the norm epilogue (a few FLOPs per output) accounts for the measured 265.2 GFLOP.
+- **DRAM traffic.** The 4 GB distance matrix is written once. The database is read once per row of query tiles: 16 tiles of 64 for v4 (16 × 512 MB = 8.2 GB, 12.3 GB in total) and 32 tiles of 32 for v4-simple (16.4 GB, 20.5 GB in total). L2 is far smaller than the 512 MB database, so a database tile is not still cached when the next row of query tiles needs it.
+- **Arithmetic intensity.** Reuse raised it from 0.74 FLOP/byte (v3) to 12.9 (simple) and 21.7 (register-blocked), 29× more work per byte moved.
+
+**What limits the distance kernel.** At 21.7 FLOP/byte the kernel sits below the ridge point (54 FLOP/byte), so the roofline model classes it as memory-bound. The counters disagree: DRAM runs at only 49% of its peak while the SMs are 95% busy. The kernel is limited by instruction throughput inside the SM, not by memory. Only 19.6% of peak goes to FMAs, so most issue slots go to other instructions: shared-memory loads, address arithmetic, bounds checks and the stores of the distance matrix. We did not break the instruction mix down further.
+
+**Comparison with cuBLAS.** cuBLAS SGEMM computes the same Q·Xᵀ for 1,000 queries in 20.4 ms at boost clocks (12.5 TFLOP/s). Our kernel takes 73.3 ms at base clocks. Scaled by the ratio of the measured and profiled FP32 peaks (21.5 / 18.4 = 1.17), that is roughly 63 ms at boost clocks, about 3× slower than cuBLAS. That gap explains most of the distance to FAISS.
+
+**Top-k is now a real cost.** It reads the 4 GB matrix at 245 GB/s, 72% of the DRAM peak, and takes 18% of the GPU time. A faster scan can save at most about a quarter of that, because it is already close to the bandwidth limit. Removing the read entirely requires not writing the matrix, which is v5's job.
+
+**Small batches behave differently.** We also profiled 10 queries:
+
+| Kernel (10 queries) | Time | Notes |
+| --- | ---: | --- |
+| Distance (register-blocked) | 4.56 ms | 3,610 GFLOP/s, but one 64-row query tile holds only 10 real queries, so 84% of the FLOPs are padding |
+| Top-k | 2.14 ms | reads 40 MB at 19 GB/s, 5.6% of the DRAM peak |
+| Norms (2 launches) | 1.56 ms | the same as at 1,000 queries |
+
+Top-k launches one block per query, so 10 queries give 10 blocks of 256 threads to scan 1M distances each, and most of the GPU sits idle. At the bandwidth it reaches for 1,000 queries, the same 40 MB would take about 0.16 ms, 13× less. Splitting each row across many blocks and merging the partial lists would recover this. At 1–10 queries the end-to-end latency is still dominated by the ~30 ms database copy, so the gain would show in kernel time rather than in the benchmark table.
+
+### What v4 tells the later versions
+
+- **Reuse works, and more is available.** Each step of reuse (one query per load in v3, 32 in v4-simple, 64 in v4) raised throughput. Larger tiles per thread (for example 8 × 8 outputs), vectorized `float4` shared-memory loads and double-buffered tiles are the standard next steps toward cuBLAS.
+- **The database is still re-read 16 times at 1,000 queries.** Launching the grid so that consecutive blocks share a database tile instead of a query tile might let L2 serve the re-reads. We have not tested this.
+- **The distance matrix is now the bottleneck after the GEMM.** Writing it (4 GB per 1,000 queries) and reading it back for top-k cost about as much DRAM traffic as the database reads. That is exactly what the fused top-k in v5 removes.
+- **Register budget for fusion.** The register-blocked kernel already uses 64–66 registers per thread. A fused kernel that also keeps a top-k list per thread has room for about 20 more before occupancy drops from 3 to 2 blocks per SM.
+
+### Reproducing
+
+```bash
+sbatch slurm/v4_test.sbatch                                             # correctness test
+sbatch --export=ALL,VERSION=v4 slurm/bench.sbatch                       # benchmark sweep -> results/benchmark.csv
+sbatch --export=ALL,VERSION=v4-simple slurm/bench.sbatch                # simple-tiling comparison
+sbatch --export=ALL,VERSION=v4,BATCH=1000 slurm/ncu.sbatch              # Nsight Compute -> results/ncu/, results/roofline.csv
+sbatch --export=ALL,VERSION=v4-simple,BATCH=1000 slurm/ncu.sbatch
+sbatch --export=ALL,VERSION=v4,BATCH=10 slurm/ncu.sbatch                # small-batch profile
+```
+
+Some Euler nodes carry both GPU models under the same Slurm GPU type, so a job can land on an RTX 4000 SFF Ada. `slurm/require_gpu.sh` stops such jobs before they run; resubmit them.
