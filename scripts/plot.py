@@ -71,6 +71,9 @@ KERNEL_NAMES = {
     "dist_tiled_kernel": "distance",
     "row_norms_kernel": "norms",
 }
+# Small setup kernels (a few % of a version's time) left off the roofline so
+# their labels don't crowd the kernels the comparison is about.
+SETUP_KERNELS = {"row_norms_kernel"}
 
 
 def style(fig, ax, title, subtitle):
@@ -268,6 +271,11 @@ def kernel_label(version, kernel):
 
 
 def plot_roofline(rows, micro, out):
+    setup = [r for r in rows if re.sub(r"<.*>$", "", r["kernel"]) in SETUP_KERNELS]
+    if setup:
+        print("roofline: setup kernels not plotted: %s"
+              % ", ".join(kernel_label(r["version"], r["kernel"]) for r in setup))
+    rows = [r for r in rows if r not in setup]
     pts = [r for r in rows if float(r["gflop"]) > 0 and float(r["achieved_gflops"]) > 0]
     skipped = [kernel_label(r["version"], r["kernel"]) for r in rows if r not in pts]
     if not pts:
