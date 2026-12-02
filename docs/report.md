@@ -225,5 +225,68 @@ then writes the comparison and publishes the chosen V5 rows idempotently.
 
 ### Roofline analysis
 
-V5 profiling is pending. Do not infer arithmetic intensity, a bottleneck,
-or achieved GPU peak percentages from the end-to-end timings alone.
+Nsight Compute job 137120 profiled one call at batch=100, k=10 on euler03's
+RTX 4000 Ada using CUDA 13 and Nsight Compute 2025.3. It freshly rebuilt the
+V5 binary. All 12 launches were captured: four `fused_chunks` launches for
+internal batches 32, 32, 32, and 4, plus two `merge_groups` levels per batch.
+The table aggregates launches of each kernel from
+[`results/ncu/v5_b100_k10_raw.csv`](../results/ncu/v5_b100_k10_raw.csv), using
+the shared [`scripts/roofline.py`](../scripts/roofline.py). The derived CSV
+reproduces exactly from the committed raw data.
+
+| Metric | Fused distance/selection | Warp merges combined |
+| --- | ---: | ---: |
+| Kernel launches | 4 | 8 |
+| GPU kernel time (ms) | 148.2 | 0.06669 |
+| Counted FP32 operations (GFLOP) | 54.4 | 0 |
+| DRAM traffic (GB) | 49.22 | 0.006622 |
+| L2 traffic (GB) | 52.63 | 0.009063 |
+| Arithmetic intensity (FLOP/DRAM byte) | 1.105 | Not informative for comparisons |
+| Achieved FP32 GFLOP/s | 367.1 | Not informative for comparisons |
+| Achieved DRAM GB/s | 332.2 | 99.29 |
+| Fraction of modeled roof at measured intensity | 97.21% | Not informative for comparisons |
+
+**The fused kernel is memory-bound.** The profiled device peaks are about
+18,432 GFLOP/s and 341.7 GB/s, giving a ridge at 53.94 FLOP/byte. V5's intensity
+of 1.105 is far below this ridge, while its 332.2 GB/s reaches 97.2% of the
+modeled memory roof. It uses about 2.0% of peak FP32 throughput, which is
+consistent with that memory limit rather than insufficient arithmetic units.
+The fused kernel accounts for 99.955% of summed GPU kernel time; merges account
+for approximately 0.045%. This breakdown excludes allocations, host launch
+overhead, and input/output transfers.
+
+**Count reductions as well as distances.** Per query/vector pair, the direct
+distance calculation performs 3*128 FP32 operations. The five full-warp
+reduction steps execute another 5*32 adds across participating lanes. Across
+100 million pairs this predicts 54.4 GFLOP, matching the counters. V3 counts
+38.4 GFLOP for its scalar distance loop. Consequently a higher reported
+GFLOP/s for V5 alone is not a measure of useful-search speedup: it includes
+extra reduction work. End-to-end latency remains the performance comparison.
+
+**The merge is not an FP32 arithmetic workload.** Its comparisons, integer
+indices, and shuffles are not represented by the FADD/FMUL/FFMA count used
+here. Its zero FLOP intensity, zero GFLOP/s, and the script's automatic zero
+roof percentage must not be interpreted as zero work or poor efficiency.
+The standard FP32 roofline plot omits this kernel; its elapsed time above
+shows that it contributes very little GPU kernel time at k=10.
+
+![V3 and V5 kernel roofline points](../results/plots/roofline.png)
+
+V5's coalesced dimension loads and fused selection bring its distance/selection
+kernel close to the bandwidth roof. It still lacks database reuse across
+queries. For the profiled k=10 case, these counters suggest that substantial
+further gains would require reducing database traffic through tiling/reuse,
+rather than just accelerating the already-small merge.
+The V3/V5 comparison changes both access pattern and selection integration,
+so it does not isolate fusion's contribution from coalescing. The profiling
+point is for k=10; no k=100 kernel-time split is inferred from it.
+
+Nsight replays kernels and controls profiling clocks. Its instrumented
+search-call times (4.3 seconds for the counter pass and 41.0 seconds for the
+full report) are not normal benchmark latencies. Performance tables use the
+uninstrumented five-run medians. The full `.ncu-rep` file remains on Euler
+and is intentionally git-ignored. Reproduce the profile using:
+
+```bash
+sbatch --job-name=v5-ncu --cpus-per-task=1 --export=ALL,VERSION=v5,BATCH=100,K=10,MAKEFLAGS=-B slurm/ncu.sbatch
+```

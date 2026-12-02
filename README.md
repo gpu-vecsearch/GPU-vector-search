@@ -53,12 +53,37 @@ Set `CUDA_ARCH` to target one GPU, e.g. `make v3 CUDA_ARCH=-arch=sm_89`.
 | v2 | OpenMP CPU | TODO |
 | v3 | Naive CUDA | Done |
 | v4 | Tiled CUDA | In Progress |
-| v5 | Fused CUDA | In Progress |
+| v5 | Fused CUDA | Done |
 | v6 | WMMA CUDA | TODO |
 
 ## Results
 
-TODO: add the benchmark results and final plots.
+V5 is validated on SIFT1M for all five query batch sizes at k=10 and k=100,
+with tie-aware recall 1.0. Its warp-level merge improves end-to-end latency
+over its serial-merge baseline; at 10,000 queries the speedup is 1.026x for
+k=10 and 1.216x for k=100. The profiled fused kernel reaches 332.2 GB/s,
+about 97.2% of its modeled memory roof on the RTX 4000 Ada.
+
+See the [V5 report section](docs/report.md#v5-fused-cuda-top-k),
+[benchmark results](results/benchmark.csv),
+[merge comparison](results/v5_comparison.csv), and
+[validation milestones](results/v5_validation.csv).
+Figures: [throughput](results/plots/throughput.png),
+[warp-merge speedup](results/plots/v5_merge_speedup.png),
+and [roofline](results/plots/roofline.png).
+
+V5-specific commands (submit from the repository root on Euler):
+
+```bash
+module load nvidia/cuda/13.0.0
+sbatch --exclude=euler01,euler04 --mem=4G --export=ALL,V5_SANITIZE=1 slurm/v5_correctness.sbatch
+sbatch slurm/v5_bench.sbatch
+```
+
+V5 supports k<=256 and pads k>N results with (-1, infinity). The benchmark
+wrapper checks the regular Ada GPU model, retains the team's node exclusions,
+and forces rebuilding. Archived serial and warp sweeps and their job logs
+are in `results/v5_serial/` and `results/v5_warp/`; SFF runs remain separate.
 
 
 

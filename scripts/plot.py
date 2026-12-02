@@ -244,6 +244,7 @@ def place_point_labels(fig, ax, labels):
             t = ax.annotate(text, (x, y), xytext=offset, textcoords="offset points", ha=ha, va=va,
                             fontsize=9, color=INK, linespacing=1.3, arrowprops=leader, zorder=5,
                             bbox=dict(boxstyle="square,pad=0.15", fc=SURFACE, ec="none"))
+            t.update_positions(renderer)  # resolve offset coordinates before measuring the text
             box = Text.get_window_extent(t, renderer)  # the text alone, not its leader line
             if not any(box.overlaps(b) for b in taken):
                 placed = box
