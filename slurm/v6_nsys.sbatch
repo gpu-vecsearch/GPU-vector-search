@@ -21,11 +21,13 @@
 # only the printed tables are kept, in the .out log.
 #
 # Submit from the repo root: sbatch slurm/v6_nsys.sbatch
-#   options: --export=ALL,BATCHES="1 1000 10000",K=10
+#   options: --export=ALL,VERSION=v6q,BATCHES="1 1000 10000",K=10  (VERSION: v6 or v6q)
 set -euo pipefail
 : "${SLURM_JOB_ID:?Submit this script with sbatch}"
 cd "$SLURM_SUBMIT_DIR"
 
+VERSION="${VERSION:-v6}"
+case "$VERSION" in v6|v6q) ;; *) echo "VERSION must be v6 or v6q" >&2; exit 2 ;; esac
 BATCHES="${BATCHES:-1 1000 10000}"
 K="${K:-10}"
 
@@ -37,7 +39,7 @@ nvidia-smi --query-gpu=name,compute_cap --format=csv || true
 command -v nsys >/dev/null || { echo "nsys not found after 'module load nvidia/cuda'" >&2; exit 1; }
 nsys --version
 
-make v6
+make "$VERSION"
 VERIFY_ONLY=1 bash scripts/get_sift1m.sh
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/v6-nsys-$SLURM_JOB_ID-XXXX")"
@@ -45,13 +47,13 @@ trap 'rm -rf "$WORK"' EXIT
 
 for b in $BATCHES; do
     echo
-    echo "================ v6 batch=$b k=$K: one search() call ================"
+    echo "================ $VERSION batch=$b k=$K: one search() call ================"
     # --warmup 0 --repeat 1: exactly one search() call in the trace, so every
     # row below belongs to that call. (CUDA context creation shows up only in
     # the API table, not in the GPU tables.)
     nsys profile --trace=cuda --sample=none --cpuctxsw=none --force-overwrite=true \
-        -o "$WORK/v6_b$b" \
-        ./build/bench_v6 --batch "$b" --k "$K" --warmup 0 --repeat 1 --no-csv
+        -o "$WORK/${VERSION}_b$b" \
+        ./build/bench_"$VERSION" --batch "$b" --k "$K" --warmup 0 --repeat 1 --no-csv
     nsys stats --force-export=true --report cuda_gpu_kern_sum,cuda_gpu_mem_time_sum,cuda_gpu_mem_size_sum,cuda_api_sum \
-        "$WORK/v6_b$b.nsys-rep"
+        "$WORK/${VERSION}_b$b.nsys-rep"
 done

@@ -19,9 +19,14 @@
 # 3. If SIFT1M is present, one quick SIFT1M run (not written to the CSV).
 #
 # Submit from the repo root: sbatch slurm/v6_test.sbatch
+# For the query-major variant: sbatch --export=ALL,VERSION=v6q slurm/v6_test.sbatch
+#   (skips step 1, which appends a row to results/micro.csv every time)
 set -euo pipefail
 : "${SLURM_JOB_ID:?Submit this script with sbatch}"
 cd "$SLURM_SUBMIT_DIR"
+
+VERSION="${VERSION:-v6}"
+case "$VERSION" in v6|v6q) ;; *) echo "VERSION must be v6 or v6q" >&2; exit 2 ;; esac
 
 module load nvidia/cuda   # pin a version if the default changes
 source slurm/require_gpu.sh   # stop if this is not the GPU our results use
@@ -30,15 +35,17 @@ echo "job $SLURM_JOB_ID on $(hostname)"
 nvidia-smi --query-gpu=name,compute_cap,memory.total,clocks.max.sm,clocks.max.mem --format=csv || true
 nvcc --version | tail -1
 
-echo "== Tensor Core check"
-make tc
-./build/tc_check
+if [ "$VERSION" = v6 ]; then
+    echo "== Tensor Core check"
+    make tc
+    ./build/tc_check
+fi
 
-echo "== v6 correctness"
-make v6
-./build/test_v6 200000 128 128 10
+echo "== $VERSION correctness"
+make "$VERSION"
+./build/test_"$VERSION" 200000 128 128 10
 
 if VERIFY_ONLY=1 bash scripts/get_sift1m.sh >/dev/null 2>&1; then
-    echo "== v6 on SIFT1M (smoke run, not recorded)"
-    ./build/bench_v6 --batch 1000 --k 10 --repeat 3 --no-csv
+    echo "== $VERSION on SIFT1M (smoke run, not recorded)"
+    ./build/bench_"$VERSION" --batch 1000 --k 10 --repeat 3 --no-csv
 fi
