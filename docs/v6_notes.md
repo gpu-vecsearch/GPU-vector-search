@@ -19,7 +19,7 @@ The compiler was correct; the benchmark was wrong. This is the same trap `micro/
 
 **Fix confirmed** (job 138176, euler04, RTX 4000 Ada): with the fixed build, ncu counts **1,572,864** HMMA per throughput launch (as expected) and still 2 for the smoke kernel.
 
-**Corrected ceilings.** Expected to be about half of the reported values: about 104 TFLOP/s on the RTX 4000 Ada and about 75 TFLOP/s on the SFF. These are consistent with about 1,024 FLOP/clock/SM at roughly 2.1 GHz and 1.5 GHz. *To do: fill in the value measured by the next `v6_test.sbatch` run on the RTX 4000 Ada.*
+**Corrected ceilings.** Measured with the fixed build (job 138213, euler04, RTX 4000 Ada): **106,861.2 GFLOP/s** (about 106.9 TFLOP/s; `results/micro.csv`). That is half of the old 208.8, as expected, and matches about 1,024 FLOP/clock/SM on 48 SMs at about 2.17 GHz. This is v6's Tensor Core roof. The SFF card was not re-measured; by the same halving it should be about 75 TFLOP/s, but the team results use the regular card.
 
 **What it does not affect.**
 - **v6 results.** `dist_wmma_kernel` writes every element of each 16x16 tile (`store_matrix_sync`, then the distance matrix), so both instructions are needed and kept. The smoke kernel, which also stores the full tile, counts 2 per `mma_sync`.
