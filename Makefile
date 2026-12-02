@@ -1,4 +1,4 @@
-.PHONY: v1 v2 v3 v4 v5 v6 clean test-v3 test-v4 data micro cublas
+.PHONY: v1 v1_1 v1_2 v2 v3 v4 v5 v6 clean test-v3 test-v4 data micro cublas
 
 # ---------------------------------------------------------------------------
 # Toolchain
@@ -14,6 +14,7 @@ CUDA_ARCH ?= -gencode arch=compute_80,code=sm_80 \
 CXXFLAGS ?= -O3 -std=c++17 -march=native -Wall -Wextra
 NVCCFLAGS ?= -O3 -std=c++17 -lineinfo
 CPPFLAGS := -Iinclude
+SIMDFLAGS ?= -fopenmp-simd
 
 BUILD := build
 
@@ -31,6 +32,8 @@ CPU_HEADERS := include/cpu_topk.h
 # `make vN` builds the benchmark binary build/bench_vN (plus tests, if any).
 # Each binary links bench.cpp with exactly one version's search().
 v1: $(BUILD)/bench_v1
+v1_1: $(BUILD)/bench_v1_1
+v1_2: $(BUILD)/bench_v1_2
 v2: $(BUILD)/bench_v2
 v3: $(BUILD)/bench_v3 $(BUILD)/test_v3
 v4: $(BUILD)/bench_v4 $(BUILD)/test_v4
@@ -41,11 +44,21 @@ $(BUILD):
 	mkdir -p $(BUILD)
 
 # --- CPU versions ----------------------------------------------------------
+# V1.0: Original serial baseline
 $(BUILD)/bench_v1: $(BENCH_DEPS) src/cpu/v1_serial.cpp $(CPU_TOPK_SRC) $(CPU_HEADERS) | $(BUILD)
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -DBENCH_VERSION='"v1"' -o $@ $(BENCH_SRC) src/cpu/v1_serial.cpp $(CPU_TOPK_SRC)
+	$(CXX) $(CXXFLAGS) $(SIMDFLAGS) $(CPPFLAGS) -DBENCH_VERSION='"v1"' -o $@ $(BENCH_SRC) src/cpu/v1_serial.cpp $(CPU_TOPK_SRC)
 
-$(BUILD)/bench_v2: $(BENCH_DEPS) src/cpu/v2_omp.cpp | $(BUILD)
-	$(CXX) $(CXXFLAGS) -fopenmp $(CPPFLAGS) -DBENCH_VERSION='"v2"' -o $@ $(BENCH_SRC) src/cpu/v2_omp.cpp
+# V1.1: SIMD optimization
+$(BUILD)/bench_v1_1: $(BENCH_DEPS) src/cpu/v1_1_simd.cpp $(CPU_TOPK_SRC) $(CPU_HEADERS) | $(BUILD)
+	$(CXX) $(CXXFLAGS) $(SIMDFLAGS) $(CPPFLAGS) -DBENCH_VERSION='"v1.1"' -o $@ $(BENCH_SRC) src/cpu/v1_1_simd.cpp $(CPU_TOPK_SRC)
+
+# V1.2: Cache blocking + SIMD
+$(BUILD)/bench_v1_2: $(BENCH_DEPS) src/cpu/v1_2_blocked.cpp $(CPU_TOPK_SRC) $(CPU_HEADERS) | $(BUILD)
+	$(CXX) $(CXXFLAGS) $(SIMDFLAGS) $(CPPFLAGS) -DBENCH_VERSION='"v1.2"' -o $@ $(BENCH_SRC) src/cpu/v1_2_blocked.cpp $(CPU_TOPK_SRC)
+
+# V2: OpenMP + Cache blocking + SIMD
+$(BUILD)/bench_v2: $(BENCH_DEPS) src/cpu/v2_omp.cpp $(CPU_TOPK_SRC) $(CPU_HEADERS) | $(BUILD)
+	$(CXX) $(CXXFLAGS) -fopenmp $(CPPFLAGS) -DBENCH_VERSION='"v2"' -o $@ $(BENCH_SRC) src/cpu/v2_omp.cpp $(CPU_TOPK_SRC)
 
 # --- CUDA versions ---------------------------------------------------------
 $(BUILD)/bench_v3: $(BENCH_DEPS) src/cuda/v3_naive.cu $(TOPK_SRC) $(CUDA_HEADERS) | $(BUILD)
