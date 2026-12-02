@@ -276,6 +276,22 @@ def plot_roofline(rows, micro, out):
         print("roofline: setup kernels not plotted: %s"
               % ", ".join(kernel_label(r["version"], r["kernel"]) for r in setup))
     rows = [r for r in rows if r not in setup]
+
+    # One profile per version: the largest batch (profile names look like
+    # v4_b1000_k10). Small-batch profiles answer other questions, and their
+    # padded tiles would sit on the roofline as misleading extra points.
+    def batch_of(r):
+        m = re.search(r"_b(\d+)_", r["profile"])
+        return int(m.group(1)) if m else 0
+    largest = {}
+    for r in rows:
+        largest[r["version"]] = max(largest.get(r["version"], 0), batch_of(r))
+    other = sorted({r["profile"] for r in rows if batch_of(r) != largest[r["version"]]})
+    if other:
+        print("roofline: only the largest-batch profile per version is plotted; skipped %s"
+              % ", ".join(other))
+    rows = [r for r in rows if batch_of(r) == largest[r["version"]]]
+
     pts = [r for r in rows if float(r["gflop"]) > 0 and float(r["achieved_gflops"]) > 0]
     skipped = [kernel_label(r["version"], r["kernel"]) for r in rows if r not in pts]
     if not pts:
