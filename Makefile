@@ -1,4 +1,4 @@
-.PHONY: v1 v2 v3 v4 v5 v6 clean test-v3 test-v4 data micro cublas
+.PHONY: v1 v2 v3 v4 v4-simple v5 v6 clean test-v3 test-v4 test-v4-simple data micro cublas
 
 # ---------------------------------------------------------------------------
 # Toolchain
@@ -32,6 +32,7 @@ v1: $(BUILD)/bench_v1
 v2: $(BUILD)/bench_v2
 v3: $(BUILD)/bench_v3 $(BUILD)/test_v3
 v4: $(BUILD)/bench_v4 $(BUILD)/test_v4
+v4-simple: $(BUILD)/bench_v4-simple $(BUILD)/test_v4-simple
 v5: $(BUILD)/bench_v5
 v6: $(BUILD)/bench_v6
 
@@ -52,6 +53,12 @@ $(BUILD)/bench_v3: $(BENCH_DEPS) src/cuda/v3_naive.cu $(TOPK_SRC) $(CUDA_HEADERS
 
 $(BUILD)/bench_v4: $(BENCH_DEPS) src/cuda/v4_tiled.cu $(TOPK_SRC) $(CUDA_HEADERS) | $(BUILD)
 	$(NVCC) $(NVCCFLAGS) $(CUDA_ARCH) $(CPPFLAGS) -DBENCH_VERSION='"v4"' -o $@ \
+		$(BENCH_SRC) src/cuda/v4_tiled.cu $(TOPK_SRC)
+
+# v4 with the one-output-per-thread tiled kernel instead of register blocking,
+# built as its own binary so results are never mixed up with bench_v4.
+$(BUILD)/bench_v4-simple: $(BENCH_DEPS) src/cuda/v4_tiled.cu $(TOPK_SRC) $(CUDA_HEADERS) | $(BUILD)
+	$(NVCC) $(NVCCFLAGS) $(CUDA_ARCH) $(CPPFLAGS) -DV4_SIMPLE_TILING -DBENCH_VERSION='"v4-simple"' -o $@ \
 		$(BENCH_SRC) src/cuda/v4_tiled.cu $(TOPK_SRC)
 
 $(BUILD)/bench_v5: $(BENCH_DEPS) src/cuda/v5_fused.cu | $(BUILD)
@@ -76,6 +83,13 @@ $(BUILD)/test_v4: tests/test_search.cpp src/cuda/v4_tiled.cu $(TOPK_SRC) $(CUDA_
 
 test-v4: $(BUILD)/test_v4
 	./$(BUILD)/test_v4
+
+$(BUILD)/test_v4-simple: tests/test_search.cpp src/cuda/v4_tiled.cu $(TOPK_SRC) $(CUDA_HEADERS) include/search.h | $(BUILD)
+	$(NVCC) $(NVCCFLAGS) $(CUDA_ARCH) $(CPPFLAGS) -DV4_SIMPLE_TILING -o $@ \
+		tests/test_search.cpp src/cuda/v4_tiled.cu $(TOPK_SRC)
+
+test-v4-simple: $(BUILD)/test_v4-simple
+	./$(BUILD)/test_v4-simple
 
 # --- Reference measurements (not versions) ---------------------------------
 # Roofline ceilings you can actually reach, and the cuBLAS GEMM baseline.
