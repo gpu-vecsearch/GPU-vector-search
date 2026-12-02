@@ -29,3 +29,5 @@ __pycache__/
 .DS_Store
 .vscode/
 .idea/
+# Ignore generated output directories in all playground experiments
+/zPlayground/Deekshith/**/output/
