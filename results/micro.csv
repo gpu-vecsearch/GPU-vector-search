@@ -1,1 +1,2 @@
 device,test,value,unit
+NVIDIA RTX 4000 Ada Generation,fp16_wmma_fp32acc,106861.2,GFLOP/s
