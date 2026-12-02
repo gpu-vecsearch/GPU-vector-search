@@ -17,7 +17,9 @@ The compiler was correct; the benchmark was wrong. This is the same trap `micro/
 
 **Fix** (commit `38eeabc`). Sum every accumulator element (`x[0 .. num_elements)`) into the output, and start the four chains from different values so identical chains can't be merged.
 
-**Corrected ceilings.** Expected to be about half of the reported values: about 104 TFLOP/s on the RTX 4000 Ada and about 75 TFLOP/s on the SFF. These are consistent with about 1,024 FLOP/clock/SM at roughly 2.1 GHz and 1.5 GHz. *To confirm: re-run `v6_tc_calibrate.sbatch` (expect 1,572,864 per throughput launch) and `v6_test.sbatch` (new ceiling), then fill in the measured value here.*
+**Fix confirmed** (job 138176, euler04, RTX 4000 Ada): with the fixed build, ncu counts **1,572,864** HMMA per throughput launch (as expected) and still 2 for the smoke kernel.
+
+**Corrected ceilings.** Expected to be about half of the reported values: about 104 TFLOP/s on the RTX 4000 Ada and about 75 TFLOP/s on the SFF. These are consistent with about 1,024 FLOP/clock/SM at roughly 2.1 GHz and 1.5 GHz. *To do: fill in the value measured by the next `v6_test.sbatch` run on the RTX 4000 Ada.*
 
 **What it does not affect.**
 - **v6 results.** `dist_wmma_kernel` writes every element of each 16x16 tile (`store_matrix_sync`, then the distance matrix), so both instructions are needed and kept. The smoke kernel, which also stores the full tile, counts 2 per `mma_sync`.
