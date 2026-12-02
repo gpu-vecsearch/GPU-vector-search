@@ -1,6 +1,7 @@
 #include "search.h"
 
 #include <algorithm>
+#include <climits>
 #include <cstddef>
 
 #include <cuda_fp16.h>
@@ -30,6 +31,15 @@
 // kernel needs no bounds checks on loads. Padded rows are never written to D.
 // X is row-major N x d_pad, which is exactly X^T in column-major order, so it
 // loads directly as wmma's col_major matrix_b.
+//
+// Block order. Blocks start roughly in launch order, so the launch order decides
+// which tiles are resident together. Default (same order as v4): the database
+// tile varies fastest, so resident blocks share a query tile and every 64-query
+// tile streams the whole FP16 database (256 MB for SIFT1M, far more than L2)
+// from DRAM again. Building with -DV6_QUERY_MAJOR (bench_v6q) uses a 1-D grid
+// with the query tile varying fastest instead: resident blocks share a database
+// tile, which is read from DRAM once and reused from L2 by every query tile of
+// the chunk. Same math, same results; only the DRAM traffic changes.
 
 using namespace nvcuda;
 
@@ -121,13 +131,15 @@ void to_half_padded(const float* src, half* dst, std::size_t rows, std::size_t d
 }
 
 // D (nq x nx, FP32) = q_norms[q] + x_norms[x] - 2 * Q[q] . X[x] for one query chunk.
-// Q is the chunk's FP16 rows (at least gridDim.y * BM rows, zero-padded), X is
-// the FP16 database (at least gridDim.x * BN rows), both with row stride
-// dim_pad (a multiple of 16). Launch with THREADS threads per block.
+// Q is the chunk's FP16 rows (at least q_tiles * BM rows, zero-padded), X is
+// the FP16 database (zero-padded to whole BN tiles), both with row stride
+// dim_pad (a multiple of 16). Launch with THREADS threads per block and the grid
+// from dist_grid().
 __global__ void __launch_bounds__(THREADS)
 dist_wmma_kernel(const half* __restrict__ Q, const half* __restrict__ X,
                  const float* __restrict__ q_norms, const float* __restrict__ x_norms,
-                 float* __restrict__ D, std::size_t nq, std::size_t nx, std::size_t dim_pad) {
+                 float* __restrict__ D, std::size_t nq, std::size_t nx, std::size_t dim_pad,
+                 unsigned q_tiles) {
     // The Q/X tiles are only needed during the K loop and the output tile only
     // afterwards, so they share one buffer.
     __shared__ __align__(128) unsigned char smem[kSmemBytes];
@@ -139,8 +151,15 @@ dist_wmma_kernel(const half* __restrict__ Q, const half* __restrict__ X,
     const int warp = tid / 32;
     const int warp_m = warp / WARPS_N;  // 0..1
     const int warp_n = warp % WARPS_N;  // 0..3
+#ifdef V6_QUERY_MAJOR
+    // 1-D grid, query tile fastest (see "Block order" at the top).
+    const std::size_t q_base = static_cast<std::size_t>(blockIdx.x % q_tiles) * BM;
+    const std::size_t x_base = static_cast<std::size_t>(blockIdx.x / q_tiles) * BN;
+#else
+    (void)q_tiles;
     const std::size_t q_base = static_cast<std::size_t>(blockIdx.y) * BM;
     const std::size_t x_base = static_cast<std::size_t>(blockIdx.x) * BN;
+#endif
 
     wmma::fragment<wmma::accumulator, WM, WN, WK, float> acc[FRAGS_M][FRAGS_N];
 #pragma unroll
@@ -241,8 +260,24 @@ std::size_t pick_chunk(std::size_t query_count, std::size_t database_count) {
     const std::size_t row_bytes = database_count * sizeof(float);
     std::size_t chunk = budget / row_bytes / BM * BM;
     chunk = std::min(chunk, all);
+#ifdef V6_QUERY_MAJOR
+    // gridDim.x = query tiles * database tiles must fit in 2^31 - 1.
+    const std::size_t x_tiles = round_up(database_count, BN) / BN;
+    chunk = std::min<std::size_t>(chunk, std::max<std::size_t>(INT_MAX / x_tiles, 1) * BM);
+#else
     chunk = std::min<std::size_t>(chunk, static_cast<std::size_t>(65535) * BM);  // gridDim.y
+#endif
     return std::max<std::size_t>(chunk, BM);
+}
+
+// Launch grid for dist_wmma_kernel over q_tiles query tiles and x_tiles
+// database tiles (see "Block order" at the top).
+dim3 dist_grid(unsigned q_tiles, std::size_t x_tiles) {
+#ifdef V6_QUERY_MAJOR
+    return dim3(static_cast<unsigned>(q_tiles * x_tiles));
+#else
+    return dim3(static_cast<unsigned>(x_tiles), q_tiles);
+#endif
 }
 
 }  // namespace
@@ -305,11 +340,10 @@ void search(const float* database,
 
         if (database_count > 0) {
             // q0 is a multiple of BM, so this chunk's padded rows exist in d_queries.
-            const dim3 grid(static_cast<unsigned>(db_rows_pad / BN),
-                            static_cast<unsigned>(round_up(rows, BM) / BM));
-            dist_wmma_kernel<<<grid, THREADS>>>(d_queries + q0 * dim_pad, d_database,
-                                                d_query_norms + q0, d_database_norms,
-                                                d_distances, rows, database_count, dim_pad);
+            const unsigned q_tiles = static_cast<unsigned>(round_up(rows, BM) / BM);
+            dist_wmma_kernel<<<dist_grid(q_tiles, db_rows_pad / BN), THREADS>>>(
+                d_queries + q0 * dim_pad, d_database, d_query_norms + q0, d_database_norms,
+                d_distances, rows, database_count, dim_pad, q_tiles);
             CUDA_CHECK_LAUNCH();
         }
 
