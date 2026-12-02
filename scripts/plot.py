@@ -64,7 +64,13 @@ ENTITIES = [
 SLOT = {label: i for i, (label, _) in enumerate(ENTITIES)}
 NAME = dict(ENTITIES)
 
-KERNEL_NAMES = {"l2_naive_kernel": "distance", "topk_rows_kernel": "top-k"}
+KERNEL_NAMES = {
+    "l2_naive_kernel": "distance",
+    "topk_rows_kernel": "top-k",
+    "dist_regtile_kernel": "distance",
+    "dist_tiled_kernel": "distance",
+    "row_norms_kernel": "norms",
+}
 
 
 def style(fig, ax, title, subtitle):
