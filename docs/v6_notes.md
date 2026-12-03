@@ -97,3 +97,34 @@ So V5's k=10 lead is very likely due to V4's per-call free, not to better kernel
 **For v6f.** Fusion clearly pays off for large k. At small k it doesn't automatically beat a tuned unfused GEMM: V5's fused kernel, with 32-thread blocks on CUDA cores, is slower than V4's. Compare v6f against v6q on **kernel time** as well as end to end, so that a win from avoiding the free isn't reported as a kernel win.
 
 The user passed these findings (the cudaFree slowdown and the V4/V5 implication) to the team on 2026-12-03.
+
+## 2026-12-03: v6f (fused top-k) results
+
+Correctness (job 139285): all 20 cases ALL PASS, an exact match including tie order. They cover k=10, an odd d, k > N padding, batch 1 with many segments, k=32, and the k > 32 fallback. The refactor (shared `tile_dots()`) left v6 and v6q unchanged: v6 150.2 ms and v6q 140.8 ms at B=1000 (jobs 139286/139287), against 150.0 and 141.8 committed.
+
+**End to end** (bench 139334, euler04, 5-run medians, k=10; tie-aware recall 1.0000 everywhere):
+
+| Batch | v6 | v6q | v6f | v6f qps |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 44.5 | 44.1 | 39.3 | 25.4 |
+| 10 | 43.6 | 43.4 | 38.8 | 258 |
+| 100 | 48.7 | 48.1 | 38.8 | 2,577 |
+| 1000 | 150.0 | 141.8 | 43.6 | 22,952 |
+| 10000 | 724.3 | 619.2 | 141.8 | 70,499 |
+
+**Kernel time** (nsys 139335 vs 138433/138459, boost clock; GPU time per warm call):
+
+| | v6q B=1000 | v6f B=1000 | v6q B=10000 | v6f B=10000 |
+| --- | ---: | ---: | ---: | ---: |
+| distance (+ top-k) kernels | 18.2 + 15.0 = 33.2 ms | 11.7 ms | 147.4 + 135.6 = 283 ms | 108–113 ms |
+| merge (`topk_rows` on partial lists + gather) | — | 0.04 ms | — | 0.31 ms |
+| 512 MB upload, warm calls | 89–94 ms | 20.1–20.4 ms | 275 ms | 20.2–20.3 ms |
+
+- **v6f's fused kernel is 2.8x (B=1000) and 2.6x (B=10000) faster than v6q's distance and top-k kernels together.** That is the fair kernel-only comparison.
+- **The warm-upload slowdown is gone.** v6f's upload stays at 20 ms in every call, because v6f never allocates the large distance buffer. Its per-call frees (the 512 MB FP32 staging buffer, the 256 MB FP16 database, the partial lists) cause no measurable slowdown, although the 17 ms/GB rate would predict ~13 ms. So the effect seems to apply to large allocations only; not investigated further.
+- **Where the B=10000 saving comes from** (619 -> 142 ms, 477 ms): about 173 ms from faster kernels, about 255 ms from the removed upload slowdown, about 25 ms from the large `cudaMalloc`, and the rest from smaller allocations.
+- **v6f's B=10000 latency** (142 ms) is about 20 ms upload + 4 ms norms/conversion + 110 ms fused kernel + ~8 ms allocation and copies. The fused kernel is now 77% of the time.
+
+**Roofline** (ncu 139336, B=1000, SM clock locked at 1.5 GHz). `fused_topk_kernel`: 15.8 ms, **1,002 FLOP/byte**, 16.8 TFLOP/s, 16.8 GB/s from DRAM. It is now on the compute side of the ridge: DRAM traffic is only the database, read about once per segment wave, plus the queries. At 16.8 TFLOP/s it reaches 11.4% of ncu's theoretical tensor peak, or about **23% of our measured Tensor Core ceiling at the same clock** (73.7 TFLOP/s). The remaining time is most likely the per-tile CUDA-core work: staging the 64x128 tile through shared memory, the distance expression, ballots and shuffles for the top-k test, and the `__syncthreads` between tiles. Occupancy is also low (126 registers per thread, so 2 blocks/SM). Not profiled in detail yet.
+
+Compared with main's V4 (8x8) and V5 at B=10000 (721 and 651 ms), v6f is about 4.6–5x faster end to end. Part of that is the cudaFree effect (it affects V4, not V5); compare kernel times when reporting.
