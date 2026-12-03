@@ -275,11 +275,11 @@ Top-k launches one block per query, so 10 queries give 10 blocks of 256 threads 
 
 ```bash
 sbatch slurm/v4_test.sbatch                                             # correctness test
-sbatch --export=ALL,VERSION=v4 slurm/bench.sbatch                       # benchmark sweep -> results/benchmark.csv
+sbatch --export=ALL,VERSION=v4-4x4 slurm/bench.sbatch                    # benchmark sweep -> results/benchmark.csv
 sbatch --export=ALL,VERSION=v4-simple slurm/bench.sbatch                # simple-tiling comparison
-sbatch --export=ALL,VERSION=v4,BATCH=1000 slurm/ncu.sbatch              # Nsight Compute -> results/ncu/, results/roofline.csv
+sbatch --export=ALL,VERSION=v4-4x4,BATCH=1000 slurm/ncu.sbatch           # Nsight Compute -> results/ncu/, results/roofline.csv
 sbatch --export=ALL,VERSION=v4-simple,BATCH=1000 slurm/ncu.sbatch
-sbatch --export=ALL,VERSION=v4,BATCH=10 slurm/ncu.sbatch                # small-batch profile
+sbatch --export=ALL,VERSION=v4-4x4,BATCH=10 slurm/ncu.sbatch             # small-batch profile
 ```
 
 Some Euler nodes carry both GPU models under the same Slurm GPU type, so a job can land on an RTX 4000 SFF Ada. `slurm/require_gpu.sh` stops such jobs before they run; resubmit them.
