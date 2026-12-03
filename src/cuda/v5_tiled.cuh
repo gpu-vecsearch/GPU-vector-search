@@ -81,10 +81,12 @@ __device__ __forceinline__ void v5_warp_merge(float (&values)[SLOTS], int (&indi
     if constexpr (STRIDE > 1) v5_warp_merge<STRIDE / 2>(values, indices);
 }
 
-// Optional register cap for tuning experiments: -DV5_MIN_BLOCKS=2 asks the
-// compiler to fit two blocks per SM. The default (1) leaves allocation unchanged.
+// Ask the compiler to fit two blocks per SM (caps registers at 128/thread for
+// 256-thread blocks). Tuning job 138929 on full-size Ada: at k=10 this cut
+// B=10000 latency from 894.6 to 651.5 ms; k=100 (128-thread blocks) unchanged.
+// Override with -DV5_MIN_BLOCKS=1 to restore the uncapped allocation.
 #ifndef V5_MIN_BLOCKS
-#define V5_MIN_BLOCKS 1
+#define V5_MIN_BLOCKS 2
 #endif
 
 // V4 parameters: BN=64, BK=16, TM=TN=4. BM is 8/16/32/64 queries.

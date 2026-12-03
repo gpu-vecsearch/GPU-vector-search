@@ -46,6 +46,7 @@ nvcc --version | tail -n 2
 VERIFY_ONLY=1 bash scripts/get_sift1m.sh
 
 BASE_FLAGS="-O3 -std=c++17 -lineinfo"
+MB1_FLAGS="$BASE_FLAGS -DV5_MIN_BLOCKS=1"
 MB2_FLAGS="$BASE_FLAGS -DV5_MIN_BLOCKS=2"
 
 echo "=== correctness: default run-time chunk length ==="
@@ -55,8 +56,8 @@ for chunk in 4096 64; do
     V5_CHUNK_VECTORS=$chunk ./build/test_v5
 done
 
-echo "=== correctness: -DV5_MIN_BLOCKS=2 ==="
-make -B build/test_v5 NVCCFLAGS="$MB2_FLAGS"
+echo "=== correctness: -DV5_MIN_BLOCKS=1 ==="
+make -B build/test_v5 NVCCFLAGS="$MB1_FLAGS"
 ./build/test_v5
 echo "PASS: correctness under all tuning configurations"
 
@@ -64,7 +65,7 @@ echo "=== build benchmark binaries ==="
 make -B build/bench_v4
 make -B build/bench_v5 NVCCFLAGS="$MB2_FLAGS"
 mv build/bench_v5 build/bench_v5_mb2
-make -B build/bench_v5
+make -B build/bench_v5 NVCCFLAGS="$MB1_FLAGS"
 cp build/bench_v5 build/bench_v5_mb1
 
 BATCHES="${BATCHES:-1000 10000}"
@@ -80,10 +81,10 @@ run() {  # run <binary> <label> <k> <batch> [env...]
 for k in $KS; do
     for batch in $BATCHES; do
         run bench_v4 v4-reference "$k" "$batch"
-        run bench_v5_mb1 v5-auto "$k" "$batch"
+        run bench_v5_mb1 v5-auto-mb1 "$k" "$batch"
         run bench_v5_mb2 v5-auto-mb2 "$k" "$batch"
         for chunk in $CHUNKS; do
-            run bench_v5_mb1 "v5-chunk$chunk" "$k" "$batch" V5_CHUNK_VECTORS="$chunk"
+            run bench_v5_mb2 "v5-chunk$chunk" "$k" "$batch" V5_CHUNK_VECTORS="$chunk"
         done
     done
 done
