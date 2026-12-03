@@ -33,8 +33,9 @@ REPEAT="${REPEAT:-5}"
 CUDA_MODULE="${CUDA_MODULE:-nvidia/cuda/13.0.0}"
 
 module load "$CUDA_MODULE"
-REQUIRE_GPU="NVIDIA RTX 4000 Ada Generation"
-source slurm/require_gpu.sh
+echo "job=$SLURM_JOB_ID CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-unset}"
+make -B build/v5_gpu_check
+./build/v5_gpu_check "NVIDIA RTX 4000 Ada Generation"
 VERIFY_ONLY=1 bash scripts/get_sift1m.sh
 mkdir -p "$RESULTS_DIR"
 RUN_LOG="$RESULTS_DIR/job-${SLURM_JOB_ID}.txt"

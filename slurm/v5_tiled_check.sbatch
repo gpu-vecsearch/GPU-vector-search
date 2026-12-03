@@ -18,15 +18,17 @@ set -euo pipefail
 : "${SLURM_JOB_ID:?Submit with sbatch}"
 : "${SLURM_SUBMIT_DIR:?Submit from repository root}"
 cd "$SLURM_SUBMIT_DIR"
-OUT="results/v5_tiled_trial"
+OUT="results/v5_tiled_trial/${SLURM_JOB_ID}"
 mkdir -p "$OUT"
 exec > >(tee "$OUT/job-${SLURM_JOB_ID}.txt") 2>&1
 
 module load nvidia/cuda/13.0.0
-REQUIRE_GPU="NVIDIA RTX 4000 Ada Generation"
-source slurm/require_gpu.sh
 echo "job=$SLURM_JOB_ID host=$(hostname) commit=$(git rev-parse HEAD)"
 echo "CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-unset}"
+# Query the device CUDA will actually use, respecting Slurm's ordinal remapping.
+# Build and execute this helper only here, inside the compute allocation.
+make -B build/v5_gpu_check
+./build/v5_gpu_check "NVIDIA RTX 4000 Ada Generation"
 git status --short --untracked-files=no
 nvidia-smi --query-gpu=name,uuid,driver_version,memory.total --format=csv
 nvcc --version

@@ -68,6 +68,9 @@ $(BUILD)/bench_v6: $(BENCH_DEPS) src/cuda/v6_wmma.cu | $(BUILD)
 		$(BENCH_SRC) src/cuda/v6_wmma.cu
 
 # --- Tests -----------------------------------------------------------------
+$(BUILD)/v5_gpu_check: tests/v5_gpu_check.cu | $(BUILD)
+	$(NVCC) $(NVCCFLAGS) $(CUDA_ARCH) -o $@ $<
+
 $(BUILD)/test_v3: tests/test_search.cpp src/cuda/v3_naive.cu $(TOPK_SRC) $(CUDA_HEADERS) include/search.h | $(BUILD)
 	$(NVCC) $(NVCCFLAGS) $(CUDA_ARCH) $(CPPFLAGS) -o $@ \
 		tests/test_search.cpp src/cuda/v3_naive.cu $(TOPK_SRC)
