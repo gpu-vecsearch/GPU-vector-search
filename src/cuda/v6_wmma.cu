@@ -2,7 +2,10 @@
 
 #include <algorithm>
 #include <climits>
+#include <cmath>
 #include <cstddef>
+#include <cstdio>
+#include <cstdlib>
 
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
@@ -40,6 +43,20 @@
 // with the query tile varying fastest instead: resident blocks share a database
 // tile, which is read from DRAM once and reused from L2 by every query tile of
 // the chunk. Same math, same results; only the DRAM traffic changes.
+//
+// Fused top-k (-DV6_FUSED, bench_v6f). For k <= kFusedMaxK the distance matrix
+// is never written: each block owns one 64-query tile and one contiguous
+// segment of database tiles, computes each tile's distances with the same
+// Tensor Core code, and keeps every query's k best (distance, index) pairs in
+// registers (lane j of a warp holds slot j of a row's sorted list). Each block
+// writes its rows' lists to a small partial buffer, queries x (segments * k),
+// and topk_rows_device() picks the final k from it. Blocks are ordered query
+// tile fastest, as in v6q, so blocks running together share database tiles in
+// L2. Larger k falls back to the v6q path.
+
+#if defined(V6_FUSED) && !defined(V6_QUERY_MAJOR)
+#define V6_QUERY_MAJOR  // the k > kFusedMaxK fallback uses the v6q block order
+#endif
 
 using namespace nvcuda;
 
@@ -130,19 +147,14 @@ void to_half_padded(const float* src, half* dst, std::size_t rows, std::size_t d
     CUDA_CHECK_LAUNCH();
 }
 
-// D (nq x nx, FP32) = q_norms[q] + x_norms[x] - 2 * Q[q] . X[x] for one query chunk.
-// Q is the chunk's FP16 rows (at least q_tiles * BM rows, zero-padded), X is
-// the FP16 database (zero-padded to whole BN tiles), both with row stride
-// dim_pad (a multiple of 16). Launch with THREADS threads per block and the grid
-// from dist_grid().
-__global__ void __launch_bounds__(THREADS)
-dist_wmma_kernel(const half* __restrict__ Q, const half* __restrict__ X,
-                 const float* __restrict__ q_norms, const float* __restrict__ x_norms,
-                 float* __restrict__ D, std::size_t nq, std::size_t nx, std::size_t dim_pad,
-                 unsigned q_tiles) {
-    // The Q/X tiles are only needed during the K loop and the output tile only
-    // afterwards, so they share one buffer.
-    __shared__ __align__(128) unsigned char smem[kSmemBytes];
+// Dot products of one BM x BN tile: s_c[r][c] = Q[q_base + r] . X[x_base + c],
+// for r < BM, c < BN (s_c is BM x LDC floats). smem holds the Q/X K-slices
+// during the K loop and s_c afterwards (they alias). Q and X are zero-padded,
+// so no bounds checks are needed. Ends with __syncthreads(): s_c is ready.
+// The caller must make sure no thread still reads s_c from a previous tile.
+__device__ __forceinline__ void tile_dots(const half* __restrict__ Q, const half* __restrict__ X,
+                                          std::size_t q_base, std::size_t x_base,
+                                          std::size_t dim_pad, unsigned char* smem) {
     half* s_q = reinterpret_cast<half*>(smem);   // BM x LDS
     half* s_x = s_q + BM * LDS;                  // BN x LDS
     float* s_c = reinterpret_cast<float*>(smem); // BM x LDC
@@ -151,15 +163,6 @@ dist_wmma_kernel(const half* __restrict__ Q, const half* __restrict__ X,
     const int warp = tid / 32;
     const int warp_m = warp / WARPS_N;  // 0..1
     const int warp_n = warp % WARPS_N;  // 0..3
-#ifdef V6_QUERY_MAJOR
-    // 1-D grid, query tile fastest (see "Block order" at the top).
-    const std::size_t q_base = static_cast<std::size_t>(blockIdx.x % q_tiles) * BM;
-    const std::size_t x_base = static_cast<std::size_t>(blockIdx.x / q_tiles) * BN;
-#else
-    (void)q_tiles;
-    const std::size_t q_base = static_cast<std::size_t>(blockIdx.y) * BM;
-    const std::size_t x_base = static_cast<std::size_t>(blockIdx.x) * BN;
-#endif
 
     wmma::fragment<wmma::accumulator, WM, WN, WK, float> acc[FRAGS_M][FRAGS_N];
 #pragma unroll
@@ -223,7 +226,7 @@ dist_wmma_kernel(const half* __restrict__ Q, const half* __restrict__ X,
     }
 
     // 3. Fragment element order is opaque, so stage the dot products through
-    //    shared memory, then add the norms and write D with coalesced stores.
+    //    shared memory; the caller reads them row by row from s_c.
 #pragma unroll
     for (int i = 0; i < FRAGS_M; ++i) {
 #pragma unroll
@@ -234,6 +237,34 @@ dist_wmma_kernel(const half* __restrict__ Q, const half* __restrict__ X,
         }
     }
     __syncthreads();
+}
+
+// D (nq x nx, FP32) = q_norms[q] + x_norms[x] - 2 * Q[q] . X[x] for one query chunk.
+// Q is the chunk's FP16 rows (at least q_tiles * BM rows, zero-padded), X is
+// the FP16 database (zero-padded to whole BN tiles), both with row stride
+// dim_pad (a multiple of 16). Launch with THREADS threads per block and the grid
+// from dist_grid().
+__global__ void __launch_bounds__(THREADS)
+dist_wmma_kernel(const half* __restrict__ Q, const half* __restrict__ X,
+                 const float* __restrict__ q_norms, const float* __restrict__ x_norms,
+                 float* __restrict__ D, std::size_t nq, std::size_t nx, std::size_t dim_pad,
+                 unsigned q_tiles) {
+    // The Q/X tiles are only needed during the K loop and the output tile only
+    // afterwards, so they share one buffer.
+    __shared__ __align__(128) unsigned char smem[kSmemBytes];
+    const int tid = threadIdx.x;
+#ifdef V6_QUERY_MAJOR
+    // 1-D grid, query tile fastest (see "Block order" at the top).
+    const std::size_t q_base = static_cast<std::size_t>(blockIdx.x % q_tiles) * BM;
+    const std::size_t x_base = static_cast<std::size_t>(blockIdx.x / q_tiles) * BN;
+#else
+    (void)q_tiles;
+    const std::size_t q_base = static_cast<std::size_t>(blockIdx.y) * BM;
+    const std::size_t x_base = static_cast<std::size_t>(blockIdx.x) * BN;
+#endif
+
+    tile_dots(Q, X, q_base, x_base, dim_pad, smem);
+    const float* s_c = reinterpret_cast<const float*>(smem);
 
     for (int e = tid; e < BM * BN; e += THREADS) {
         const int r = e / BN;
@@ -279,6 +310,188 @@ dim3 dist_grid(unsigned q_tiles, std::size_t x_tiles) {
     return dim3(static_cast<unsigned>(x_tiles), q_tiles);
 #endif
 }
+
+#ifdef V6_FUSED
+constexpr int kFusedMaxK = 32;              // one list slot per lane
+constexpr int ROWS_PER_WARP = BM / (THREADS / 32);  // 8
+constexpr int CANDS_PER_LANE = BN / 32;             // 4
+
+// Same total order as topk.cu: by distance, then by index.
+__device__ __forceinline__ bool better(float da, int ia, float db, int ib) {
+    return da < db || (da == db && ia < ib);
+}
+
+// Insert (cd, ci) into the warp's sorted list (lane j holds slot j, j < k).
+// No change if the candidate is not better than slot k - 1.
+__device__ __forceinline__ void list_insert(float& sd, int& si, float cd, int ci, int k,
+                                            int lane) {
+    // Slots better than the candidate form a prefix of the sorted list.
+    const unsigned before = __ballot_sync(0xffffffffu, lane < k && better(sd, si, cd, ci));
+    const int p = __popc(before);
+    const float up_d = __shfl_up_sync(0xffffffffu, sd, 1);
+    const int up_i = __shfl_up_sync(0xffffffffu, si, 1);
+    if (p < k) {
+        if (lane == p) {
+            sd = cd;
+            si = ci;
+        } else if (lane > p && lane < k) {
+            sd = up_d;
+            si = up_i;
+        }
+    }
+}
+
+// Block b handles query tile b % q_tiles and database tiles
+// [seg * tiles_per_seg, min((seg + 1) * tiles_per_seg, x_tiles)), seg = b / q_tiles.
+// Writes, for each real query q of the tile, its k best pairs of the segment to
+// part_d/part_i[q * (segs * k) + seg * k + r], sorted; missing slots get
+// (+inf, -1). Requires k <= kFusedMaxK and nx <= INT_MAX.
+__global__ void __launch_bounds__(THREADS)
+fused_topk_kernel(const half* __restrict__ Q, const half* __restrict__ X,
+                  const float* __restrict__ q_norms, const float* __restrict__ x_norms,
+                  std::size_t nq, std::size_t nx, std::size_t dim_pad,
+                  unsigned q_tiles, unsigned tiles_per_seg, unsigned x_tiles, unsigned segs,
+                  int k, float* __restrict__ part_d, int* __restrict__ part_i) {
+    __shared__ __align__(128) unsigned char smem[kSmemBytes];
+    const float* s_c = reinterpret_cast<const float*>(smem);
+
+    const int lane = threadIdx.x % 32;
+    const int warp = threadIdx.x / 32;
+    const std::size_t q_base = static_cast<std::size_t>(blockIdx.x % q_tiles) * BM;
+    const unsigned seg = blockIdx.x / q_tiles;
+    const unsigned tile_begin = seg * tiles_per_seg;
+    const unsigned tile_end = min(tile_begin + tiles_per_seg, x_tiles);
+
+    // This warp's rows: warp * ROWS_PER_WARP + rr. Lists start empty.
+    float sd[ROWS_PER_WARP];
+    int si[ROWS_PER_WARP];
+    float qn[ROWS_PER_WARP];
+#pragma unroll
+    for (int rr = 0; rr < ROWS_PER_WARP; ++rr) {
+        sd[rr] = INFINITY;
+        si[rr] = INT_MAX;
+        const std::size_t q = q_base + warp * ROWS_PER_WARP + rr;
+        qn[rr] = q < nq ? q_norms[q] : 0.0f;
+    }
+
+    for (unsigned tile = tile_begin; tile < tile_end; ++tile) {
+        const std::size_t x_base = static_cast<std::size_t>(tile) * BN;
+        __syncthreads();  // every warp is done reading the previous tile's s_c
+        tile_dots(Q, X, q_base, x_base, dim_pad, smem);
+
+        // Lane's candidates: columns lane + 32 * j. Their norms are the same for
+        // every row, so load them once per tile.
+        float xn[CANDS_PER_LANE];
+        bool valid[CANDS_PER_LANE];
+#pragma unroll
+        for (int j = 0; j < CANDS_PER_LANE; ++j) {
+            const std::size_t x = x_base + lane + 32 * j;
+            valid[j] = x < nx;
+            xn[j] = valid[j] ? x_norms[x] : 0.0f;
+        }
+
+#pragma unroll
+        for (int rr = 0; rr < ROWS_PER_WARP; ++rr) {
+            const int r = warp * ROWS_PER_WARP + rr;
+            if (q_base + r >= nq) {
+                continue;  // padded query row (warp-uniform)
+            }
+            float thr_d = __shfl_sync(0xffffffffu, sd[rr], k - 1);
+            int thr_i = __shfl_sync(0xffffffffu, si[rr], k - 1);
+#pragma unroll
+            for (int j = 0; j < CANDS_PER_LANE; ++j) {
+                const int c = lane + 32 * j;
+                // Same expression as dist_wmma_kernel, so the values match v6.
+                const float d = qn[rr] + xn[j] - 2.0f * s_c[r * LDC + c];
+                const int xi = static_cast<int>(x_base + c);
+                unsigned m = __ballot_sync(0xffffffffu, valid[j] && better(d, xi, thr_d, thr_i));
+                while (m) {
+                    const int src = __ffs(m) - 1;
+                    m &= m - 1;
+                    const float cd = __shfl_sync(0xffffffffu, d, src);
+                    const int ci = __shfl_sync(0xffffffffu, xi, src);
+                    list_insert(sd[rr], si[rr], cd, ci, k, lane);
+                    thr_d = __shfl_sync(0xffffffffu, sd[rr], k - 1);
+                    thr_i = __shfl_sync(0xffffffffu, si[rr], k - 1);
+                }
+            }
+        }
+    }
+
+#pragma unroll
+    for (int rr = 0; rr < ROWS_PER_WARP; ++rr) {
+        const std::size_t q = q_base + warp * ROWS_PER_WARP + rr;
+        if (q < nq && lane < k) {
+            const std::size_t o = q * (static_cast<std::size_t>(segs) * k) +
+                                  static_cast<std::size_t>(seg) * k + lane;
+            const bool empty = si[rr] == INT_MAX;
+            part_d[o] = empty ? INFINITY : sd[rr];
+            part_i[o] = empty ? -1 : si[rr];
+        }
+    }
+}
+
+// out_idx[q][r] = part_i[q][col[q][r]]: map the merge's chosen columns back to
+// database indices (in place: col and out_idx are the same array).
+__global__ void gather_kernel(int* __restrict__ idx, const int* __restrict__ part_i,
+                              std::size_t nq, std::size_t cols, std::size_t k) {
+    const std::size_t o = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (o >= nq * k) {
+        return;
+    }
+    const int col = idx[o];
+    idx[o] = col < 0 ? -1 : part_i[(o / k) * cols + col];
+}
+
+// Fused path: distances and per-segment top-k in one kernel, then the merge.
+// d_indices / d_topk_dist receive the final nq x k results.
+void fused_search(const half* d_queries, const half* d_database, const float* d_query_norms,
+                  const float* d_database_norms, std::size_t nq, std::size_t nx,
+                  std::size_t dim_pad, std::size_t k, int* d_indices, float* d_topk_dist) {
+    int device = 0;
+    int sms = 1;
+    CUDA_CHECK(cudaGetDevice(&device));
+    CUDA_CHECK(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, device));
+
+    // About 8 waves of 2 resident blocks per SM, split between query tiles and
+    // database segments; small batches get more (shorter) segments.
+    const std::size_t q_tiles = round_up(nq, BM) / BM;
+    const std::size_t x_tiles = round_up(nx, BN) / BN;
+    const std::size_t target_blocks = static_cast<std::size_t>(sms) * 2 * 8;
+    std::size_t segs = std::min(x_tiles, std::max<std::size_t>(1, (target_blocks + q_tiles - 1) / q_tiles));
+    const std::size_t tiles_per_seg = (x_tiles + segs - 1) / segs;
+    segs = (x_tiles + tiles_per_seg - 1) / tiles_per_seg;  // no empty segments
+    if (nx > static_cast<std::size_t>(INT_MAX) || q_tiles * segs > static_cast<std::size_t>(INT_MAX)) {
+        std::fprintf(stderr, "v6f: problem too large (N=%zu, %zu query tiles x %zu segments)\n",
+                     nx, q_tiles, segs);
+        std::exit(EXIT_FAILURE);
+    }
+
+    const std::size_t cols = segs * k;
+    float* d_part_d = nullptr;
+    int* d_part_i = nullptr;
+    CUDA_CHECK(cudaMalloc(&d_part_d, nq * cols * sizeof(float)));
+    CUDA_CHECK(cudaMalloc(&d_part_i, nq * cols * sizeof(int)));
+
+    fused_topk_kernel<<<static_cast<unsigned>(q_tiles * segs), THREADS>>>(
+        d_queries, d_database, d_query_norms, d_database_norms, nq, nx, dim_pad,
+        static_cast<unsigned>(q_tiles), static_cast<unsigned>(tiles_per_seg),
+        static_cast<unsigned>(x_tiles), static_cast<unsigned>(segs), static_cast<int>(k),
+        d_part_d, d_part_i);
+    CUDA_CHECK_LAUNCH();
+
+    // Merge: columns are segment-major and each segment's list is sorted by
+    // (distance, index), so the smaller-column tie-break equals smaller index.
+    topk_rows_device(d_part_d, nq, cols, k, d_indices, d_topk_dist);
+    const unsigned threads = 256;
+    gather_kernel<<<static_cast<unsigned>((nq * k + threads - 1) / threads), threads>>>(
+        d_indices, d_part_i, nq, cols, k);
+    CUDA_CHECK_LAUNCH();
+
+    CUDA_CHECK(cudaFree(d_part_i));
+    CUDA_CHECK(cudaFree(d_part_d));
+}
+#endif  // V6_FUSED
 
 }  // namespace
 
@@ -332,6 +545,13 @@ void search(const float* database,
     CUDA_CHECK(cudaDeviceSynchronize());
     CUDA_CHECK(cudaFree(d_f32));
 
+#ifdef V6_FUSED
+    if (k <= static_cast<std::size_t>(kFusedMaxK) && database_count > 0) {
+        fused_search(d_queries, d_database, d_query_norms, d_database_norms, query_count,
+                     database_count, dim_pad, k, d_indices, d_topk_dist);
+    } else
+#endif
+    {
     const std::size_t chunk = pick_chunk(query_count, database_count);
     CUDA_CHECK(cudaMalloc(&d_distances, std::max<std::size_t>(chunk * database_count, 1) * sizeof(float)));
 
@@ -350,13 +570,14 @@ void search(const float* database,
         topk_rows_device(d_distances, rows, database_count, k,
                          d_indices + q0 * k, d_topk_dist + q0 * k);
     }
+    }  // unfused path (v6, v6q, and v6f for k > kFusedMaxK)
 
     CUDA_CHECK(cudaMemcpy(neighbor_indices, d_indices, out_count * sizeof(int),
                           cudaMemcpyDeviceToHost));
     CUDA_CHECK(cudaMemcpy(squared_l2_distances, d_topk_dist, out_count * sizeof(float),
                           cudaMemcpyDeviceToHost));
 
-    CUDA_CHECK(cudaFree(d_distances));
+    CUDA_CHECK(cudaFree(d_distances));  // nullptr on the fused path
     CUDA_CHECK(cudaFree(d_topk_dist));
     CUDA_CHECK(cudaFree(d_indices));
     CUDA_CHECK(cudaFree(d_query_norms));

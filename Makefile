@@ -1,4 +1,4 @@
-.PHONY: v1 v2 v3 v4 v5 v6 v6q clean test-v3 test-v4 test-v6 test-v6q data micro tc h2d cublas
+.PHONY: v1 v2 v3 v4 v5 v6 v6q v6f clean test-v3 test-v4 test-v6 test-v6q test-v6f data micro tc h2d cublas
 
 # ---------------------------------------------------------------------------
 # Toolchain
@@ -36,6 +36,8 @@ v5: $(BUILD)/bench_v5
 v6: $(BUILD)/bench_v6 $(BUILD)/test_v6
 # v6 with the query-major block order (-DV6_QUERY_MAJOR; see v6_wmma.cu).
 v6q: $(BUILD)/bench_v6q $(BUILD)/test_v6q
+# v6 with the distance matrix replaced by on-chip top-k for k <= 32 (-DV6_FUSED).
+v6f: $(BUILD)/bench_v6f $(BUILD)/test_v6f
 
 $(BUILD):
 	mkdir -p $(BUILD)
@@ -68,6 +70,10 @@ $(BUILD)/bench_v6q: $(BENCH_DEPS) src/cuda/v6_wmma.cu $(TOPK_SRC) $(CUDA_HEADERS
 	$(NVCC) $(NVCCFLAGS) $(CUDA_ARCH) $(CPPFLAGS) -DV6_QUERY_MAJOR -DBENCH_VERSION='"v6q"' -o $@ \
 		$(BENCH_SRC) src/cuda/v6_wmma.cu $(TOPK_SRC)
 
+$(BUILD)/bench_v6f: $(BENCH_DEPS) src/cuda/v6_wmma.cu $(TOPK_SRC) $(CUDA_HEADERS) | $(BUILD)
+	$(NVCC) $(NVCCFLAGS) $(CUDA_ARCH) $(CPPFLAGS) -DV6_FUSED -DBENCH_VERSION='"v6f"' -o $@ \
+		$(BENCH_SRC) src/cuda/v6_wmma.cu $(TOPK_SRC)
+
 # --- Tests -----------------------------------------------------------------
 $(BUILD)/test_v3: tests/test_search.cpp src/cuda/v3_naive.cu $(TOPK_SRC) $(CUDA_HEADERS) include/search.h | $(BUILD)
 	$(NVCC) $(NVCCFLAGS) $(CUDA_ARCH) $(CPPFLAGS) -o $@ \
@@ -96,6 +102,13 @@ $(BUILD)/test_v6q: tests/test_search.cpp src/cuda/v6_wmma.cu $(TOPK_SRC) $(CUDA_
 
 test-v6q: $(BUILD)/test_v6q
 	./$(BUILD)/test_v6q
+
+$(BUILD)/test_v6f: tests/test_search.cpp src/cuda/v6_wmma.cu $(TOPK_SRC) $(CUDA_HEADERS) include/search.h | $(BUILD)
+	$(NVCC) $(NVCCFLAGS) $(CUDA_ARCH) $(CPPFLAGS) -DV6_FUSED -o $@ \
+		tests/test_search.cpp src/cuda/v6_wmma.cu $(TOPK_SRC)
+
+test-v6f: $(BUILD)/test_v6f
+	./$(BUILD)/test_v6f
 
 # --- Reference measurements (not versions) ---------------------------------
 # Roofline ceilings you can actually reach, and the cuBLAS GEMM baseline.

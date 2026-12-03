@@ -21,7 +21,7 @@
 # only the printed tables are kept, in the .out log.
 #
 # Submit from the repo root: sbatch slurm/v6_nsys.sbatch
-#   options: --export=ALL,VERSION=v6q,BATCHES="1 1000 10000",K=10  (VERSION: v6 or v6q)
+#   options: --export=ALL,VERSION=v6q,BATCHES="1 1000 10000",K=10  (VERSION: v6, v6q or v6f)
 #
 # Warm calls: CALLS=3 traces three back-to-back search() calls instead of one
 # and also prints every CUDA API call and GPU operation in time order
@@ -33,7 +33,7 @@ set -euo pipefail
 cd "$SLURM_SUBMIT_DIR"
 
 VERSION="${VERSION:-v6}"
-case "$VERSION" in v6|v6q) ;; *) echo "VERSION must be v6 or v6q" >&2; exit 2 ;; esac
+case "$VERSION" in v6|v6q|v6f) ;; *) echo "VERSION must be v6, v6q or v6f" >&2; exit 2 ;; esac
 BATCHES="${BATCHES:-1 1000 10000}"
 K="${K:-10}"
 CALLS="${CALLS:-1}"
