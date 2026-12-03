@@ -268,7 +268,7 @@ __device__ __forceinline__ void store_transposed(float (*s)[STRIDE8], unsigned i
 // thread already holds the next slice in registers and writes it into the other
 // buffer afterwards, so global loads overlap the multiply-adds and each slice
 // needs one __syncthreads() instead of two.
-__global__ void __launch_bounds__(256, 2)
+__global__ void __launch_bounds__(REG8_THREADS_X * REG8_THREADS_Y, 2)
 dist_regtile8_kernel(const float* Q, const float* X, const float* q_norms,
                      const float* x_norms, float* D, size_t nq, size_t nx, size_t dim) {
     __shared__ __align__(16) float s_q[2][BK8][STRIDE8];
