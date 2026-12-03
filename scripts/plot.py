@@ -84,7 +84,7 @@ KERNEL_NAMES = {
 }
 # Small setup kernels (a few % of a version's time) left off the roofline so
 # their labels don't crowd the kernels the comparison is about.
-SETUP_KERNELS = {"row_norms_kernel"}
+SETUP_KERNELS = {"row_norms_kernel", "v5_norms_kernel"}
 
 
 def style(fig, ax, title, subtitle):

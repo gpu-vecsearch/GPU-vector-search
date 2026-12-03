@@ -60,55 +60,43 @@ Set `CUDA_ARCH` to target one GPU, e.g. `make v3 CUDA_ARCH=-arch=sm_89`.
 
 ## Results
 
-The current V5 source defaults to V4-derived tiled GEMM plus fused
-warp-register selection. Full-size Ada final job 138671 passed 49 generated-data
-cases, four shared cases, and memcheck/racecheck/synccheck. All 30 five-run
-benchmark configurations achieved tie-aware recall 1.0. At batch 10,000,
-V5 takes 1269.815 ms for k=10 (34.0% higher latency than same-job V4), and
-1817.902 ms for k=100 (8.53x faster than V4). This is a selection/memory
-tradeoff, not a universal V4 speedup. Shared `v5` rows now describe this final
-tiled version; earlier direct results remain archived. See the
-[final comparison plot](results/plots/v5_tiled_final.png) and
-[final measurements](results/v5_warp_tiled/138671/benchmark.csv). Run
-`sbatch slurm/v5_tiled_check.sbatch` to test it and compare with V4/direct V5.
-Build `build/bench_v5_direct` to retain the earlier direct-distance comparison.
-The report separates final tiled V5 from its historical direct baseline.
-Full-size Ada profiling job 138727 captured all 33 final-kernel launches:
-the fused kernel has intensity 31.98 FLOP/byte and achieves 1421 GFLOP/s,
-13.0% of its modeled roof. This does not indicate saturated DRAM bandwidth.
-Its raw counters and summary are archived in
-[`results/v5_warp_tiled/roofline-138727/`](results/v5_warp_tiled/roofline-138727/).
+**V5 (fused top-k CUDA).** V5 reuses V4's 4 × 4 register-blocked distance
+kernel (now built as `v4-4x4`) and selects the top-k inside it, so the dense
+distance matrix is never written. Its chunk length is chosen at run time, and
+the kernel fits two blocks per SM. In final job 138974 on the full-size RTX 4000
+Ada, V5 passed 51 generated-data cases, four shared cases and
+memcheck/racecheck/synccheck. It was faster than same-job V4 (4 × 4 kernel) in
+all ten SIFT1M configurations, with tie-aware recall 1.0:
 
-The archived direct-distance V5 baseline is validated on SIFT1M for all five query batch sizes at k=10 and k=100,
-with tie-aware recall 1.0. Its warp-level merge improves end-to-end latency
-over its serial-merge baseline; at 10,000 queries the speedup is 1.026x for
-k=10 and 1.216x for k=100. The profiled fused kernel reaches 332.2 GB/s,
-about 97.2% of its modeled memory roof on the RTX 4000 Ada.
+| Batch | k=10: V4 4×4 → V5 (ms) | k=100: V4 4×4 → V5 (ms) |
+|---:|---|---|
+| 1,000 | 168.3 → 97.4 (1.73×) | 1,821.7 → 144.1 (12.6×) |
+| 10,000 | 951.5 → 651.1 (1.46×) | 15,491.8 → 1,034.0 (15.0×) |
 
-See the [V5 report section](docs/report.md#v5-fused-cuda-top-k),
-[benchmark results](results/benchmark.csv),
-[merge comparison](results/v5_comparison.csv), and
-[validation milestones](results/v5_validation.csv).
-Figures: [throughput](results/plots/throughput.png),
-[warp-merge speedup](results/plots/v5_merge_speedup.png),
-and [roofline](results/plots/roofline.png).
-The earlier experiment narrative is preserved in
-[V5 development history](docs/v5_development_history.md).
+V5 was not re-measured against the newer 8 × 8 V4 kernel. Compared across
+separate jobs at k=10, V5 is still faster end-to-end (147.1 → 97.4 ms at 1,000
+queries, 721.4 → 651.1 ms at 10,000), but the 8 × 8 distance kernel alone is
+much faster than V5's fused kernel. FAISS (end-to-end) is still 1.84× faster
+than V5 at 10,000 queries, k=10. Profiling job 138984 places the fused kernel at
+73.2 FLOP/byte and 2,662 GFLOP/s (14.4% of the compute roof). See the [V5 report section](docs/report.md#v5-fused-cuda-top-k),
+[final comparison plot](results/plots/v5_tiled_final.png),
+[final measurements](results/v5_warp_tiled/138974/benchmark.csv),
+[throughput](results/plots/throughput.png) and
+[roofline](results/plots/roofline.png).
 
-V5-specific commands (submit from the repository root on Euler):
+V5 commands (submit from the repository root on Euler):
 
 ```bash
-module load nvidia/cuda/13.0.0
-sbatch --exclude=euler01,euler04 --mem=4G --export=ALL,V5_SANITIZE=1 slurm/v5_correctness.sbatch
-sbatch slurm/v5_bench.sbatch
+sbatch --export=ALL,BATCHES="1 10 100 1000 10000",KS="10 100",REPEAT=5 slurm/v5_tiled_check.sbatch
+sbatch slurm/v5_roofline.sbatch
 ```
 
-V5 supports k<=256 and pads k>N results with (-1, infinity). The benchmark
-wrapper checks the regular Ada GPU model, retains the team's node exclusions,
-and forces rebuilding. Archived serial and warp sweeps and their job logs
-are in `results/v5_serial/` and `results/v5_warp/`; SFF runs remain separate.
-
-
+Because Slurm labels full-size and SFF Ada cards identically, these jobs
+request two GPUs and use only a full-size one, chosen by UUID within the
+allocation. V5 supports k<=256 and pads k>N results with (-1, infinity).
+Earlier V5 stages (the direct-distance kernel, its serial/warp merge sweeps,
+and the first tiled version, job 138671) remain archived under
+`results/v5_serial/`, `results/v5_warp/` and `results/v5_warp_tiled/`.
 
 ## Playground
 

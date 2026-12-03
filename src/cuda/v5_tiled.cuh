@@ -81,16 +81,27 @@ __device__ __forceinline__ void v5_warp_merge(float (&values)[SLOTS], int (&indi
     if constexpr (STRIDE > 1) v5_warp_merge<STRIDE / 2>(values, indices);
 }
 
+// Ask the compiler to fit two blocks per SM (caps registers at 128/thread for
+// 256-thread blocks). Tuning job 138929 on full-size Ada: at k=10 this cut
+// B=10000 latency from 894.6 to 651.5 ms; k=100 (128-thread blocks) unchanged.
+// Override with -DV5_MIN_BLOCKS=1 to restore the uncapped allocation.
+#ifndef V5_MIN_BLOCKS
+#define V5_MIN_BLOCKS 2
+#endif
+
 // V4 parameters: BN=64, BK=16, TM=TN=4. BM is 8/16/32/64 queries.
 // WORK is twice a power-of-two bucket >= max(k,64): 128/256/512.
 // [first half ascending old top-k, second half descending new tile] is
 // bitonic, so log2(WORK) comparator stages retain the new exact top-k.
+// chunk_vectors (a multiple of 64) is chosen at run time by the host. Longer
+// chunks restart top-k less often, so far fewer tiles trigger selection.
 template <int BM, int WORK>
-__global__ void v5_tiled_chunks(const float* queries, const float* database,
-                                const float* query_norms, const float* database_norms,
-                                std::size_t query_count, std::size_t database_count,
-                                std::size_t dimension, std::size_t chunks, int k,
-                                float* partial_distances, int* partial_indices) {
+__global__ void __launch_bounds__(4 * BM, V5_MIN_BLOCKS)
+v5_tiled_chunks(const float* queries, const float* database,
+                const float* query_norms, const float* database_norms,
+                std::size_t query_count, std::size_t database_count,
+                std::size_t dimension, std::size_t chunks, std::size_t chunk_vectors, int k,
+                float* partial_distances, int* partial_indices) {
     constexpr int BN = 64, BK = 16, TM = 4, TN = 4;
     constexpr int RX = BN / TN, RY = BM / TM;
     constexpr int THREADS = RX * RY;
@@ -106,8 +117,8 @@ __global__ void v5_tiled_chunks(const float* queries, const float* database,
     const int tid = ty * RX + tx;
     const std::size_t q_base = static_cast<std::size_t>(blockIdx.y) * BM;
     const std::size_t chunk = blockIdx.x;
-    const std::size_t begin = chunk * chunk_size;
-    const std::size_t end = (begin + chunk_size < database_count) ? begin + chunk_size : database_count;
+    const std::size_t begin = chunk * chunk_vectors;
+    const std::size_t end = (begin + chunk_vectors < database_count) ? begin + chunk_vectors : database_count;
 
     // Rank-major padded layout also makes warp-per-query rank reads conflict-free.
     for (int e = tid; e < BM * k; e += THREADS) {
@@ -257,25 +268,36 @@ __global__ void v5_tiled_chunks(const float* queries, const float* database,
     }
 }
 
+// Query rows per block. Large k needs more retained entries per query, so BM is
+// capped to bound shared storage; small batches use smaller tiles to reduce
+// padding. The host also uses this to size the grid when choosing chunk length.
+int v5_query_tile(int k, std::size_t query_count) {
+    const int cap = k <= 64 ? 64 : (k <= 128 ? 32 : 16);
+    int bm = query_count > 32 ? 64 : (query_count > 16 ? 32 : (query_count > 8 ? 16 : 8));
+    return bm < cap ? bm : cap;
+}
+
 template <int BM, int WORK>
 void v5_launch_tile(const float* queries, const float* database,
                     const float* query_norms, const float* database_norms,
                     std::size_t query_count, std::size_t database_count,
-                    std::size_t dimension, std::size_t chunks, int k,
-                    float* partial_distances, int* partial_indices, bool configure) {
-    const int shared_bytes = (BM + 1) * (k + 64) * (sizeof(float) + sizeof(int));
+                    std::size_t dimension, std::size_t chunks, std::size_t chunk_vectors, int k,
+                    float* partial_distances, int* partial_indices) {
     // Allocate only k retained + 64 incoming entries per query. At BM=64,
-    // k=10 this cuts dynamic selection storage from 66,560 to 38,480 bytes.
-    // Keep opt-in configuration for the larger-k specializations.
-    if (configure) {
-        check_cuda(cudaFuncSetAttribute(v5_tiled_chunks<BM, WORK>,
-                    cudaFuncAttributeMaxDynamicSharedMemorySize, shared_bytes), "configure tiled shared memory");
-    }
+    // k=10 this is 38,480 bytes of dynamic selection storage.
+    const int shared_bytes = (BM + 1) * (k + 64) * (sizeof(float) + sizeof(int));
+    check_cuda(cudaFuncSetAttribute(v5_tiled_chunks<BM, WORK>,
+                cudaFuncAttributeMaxDynamicSharedMemorySize, shared_bytes), "configure tiled shared memory");
+    // Prefer the largest shared-memory carveout so more than one block can
+    // stay resident when registers allow it.
+    check_cuda(cudaFuncSetAttribute(v5_tiled_chunks<BM, WORK>,
+                cudaFuncAttributePreferredSharedMemoryCarveout, cudaSharedmemCarveoutMaxShared),
+               "configure shared-memory carveout");
     const dim3 threads(16, BM / 4);
     const dim3 grid(static_cast<unsigned>(chunks), static_cast<unsigned>((query_count + BM - 1) / BM));
     v5_tiled_chunks<BM, WORK><<<grid, threads, shared_bytes>>>(
         queries, database, query_norms, database_norms, query_count, database_count,
-        dimension, chunks, k, partial_distances, partial_indices);
+        dimension, chunks, chunk_vectors, k, partial_distances, partial_indices);
     check_cuda(cudaGetLastError(), "launch V4-derived fused tiles");
 }
 
@@ -283,46 +305,45 @@ template <int WORK>
 void v5_choose_query_tile(const float* queries, const float* database,
                           const float* query_norms, const float* database_norms,
                           std::size_t query_count, std::size_t database_count,
-                          std::size_t dimension, std::size_t chunks, int k,
-                          float* partial_distances, int* partial_indices, bool configure) {
-    // Large k requires more retained entries per query, so cap BM to bound
-    // shared storage. Small query batches use smaller tiles to reduce padding.
+                          std::size_t dimension, std::size_t chunks, std::size_t chunk_vectors, int k,
+                          float* partial_distances, int* partial_indices) {
+    const int bm = v5_query_tile(k, query_count);
     if constexpr (WORK == 128) {
-        if (query_count > 32) {
-            v5_launch_tile<64, WORK>(queries, database, query_norms, database_norms,
-                query_count, database_count, dimension, chunks, k, partial_distances, partial_indices, configure);
+        if (bm == 64) {
+            v5_launch_tile<64, WORK>(queries, database, query_norms, database_norms, query_count,
+                database_count, dimension, chunks, chunk_vectors, k, partial_distances, partial_indices);
             return;
         }
     }
     if constexpr (WORK <= 256) {
-        if (query_count > 16) {
-            v5_launch_tile<32, WORK>(queries, database, query_norms, database_norms,
-                query_count, database_count, dimension, chunks, k, partial_distances, partial_indices, configure);
+        if (bm == 32) {
+            v5_launch_tile<32, WORK>(queries, database, query_norms, database_norms, query_count,
+                database_count, dimension, chunks, chunk_vectors, k, partial_distances, partial_indices);
             return;
         }
     }
-    if (query_count > 8) {
-        v5_launch_tile<16, WORK>(queries, database, query_norms, database_norms,
-            query_count, database_count, dimension, chunks, k, partial_distances, partial_indices, configure);
+    if (bm == 16) {
+        v5_launch_tile<16, WORK>(queries, database, query_norms, database_norms, query_count,
+            database_count, dimension, chunks, chunk_vectors, k, partial_distances, partial_indices);
     } else {
-        v5_launch_tile<8, WORK>(queries, database, query_norms, database_norms,
-            query_count, database_count, dimension, chunks, k, partial_distances, partial_indices, configure);
+        v5_launch_tile<8, WORK>(queries, database, query_norms, database_norms, query_count,
+            database_count, dimension, chunks, chunk_vectors, k, partial_distances, partial_indices);
     }
 }
 
 void v5_launch_tiled(const float* queries, const float* database,
                      const float* query_norms, const float* database_norms,
                      std::size_t query_count, std::size_t database_count,
-                     std::size_t dimension, std::size_t chunks, int k,
-                     float* partial_distances, int* partial_indices, bool configure) {
+                     std::size_t dimension, std::size_t chunks, std::size_t chunk_vectors, int k,
+                     float* partial_distances, int* partial_indices) {
     if (k <= 64) {
-        v5_choose_query_tile<128>(queries, database, query_norms, database_norms,
-            query_count, database_count, dimension, chunks, k, partial_distances, partial_indices, configure);
+        v5_choose_query_tile<128>(queries, database, query_norms, database_norms, query_count,
+            database_count, dimension, chunks, chunk_vectors, k, partial_distances, partial_indices);
     } else if (k <= 128) {
-        v5_choose_query_tile<256>(queries, database, query_norms, database_norms,
-            query_count, database_count, dimension, chunks, k, partial_distances, partial_indices, configure);
+        v5_choose_query_tile<256>(queries, database, query_norms, database_norms, query_count,
+            database_count, dimension, chunks, chunk_vectors, k, partial_distances, partial_indices);
     } else {
-        v5_choose_query_tile<512>(queries, database, query_norms, database_norms,
-            query_count, database_count, dimension, chunks, k, partial_distances, partial_indices, configure);
+        v5_choose_query_tile<512>(queries, database, query_norms, database_norms, query_count,
+            database_count, dimension, chunks, chunk_vectors, k, partial_distances, partial_indices);
     }
 }
