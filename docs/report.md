@@ -512,7 +512,6 @@ traffic (3.62 GB vs 12.25 GB for 4 × 4 and 8.12 GB for 8 × 8), but the 8 × 8
 kernel's distance pass (28.9 ms) plus top-k (16.4 ms) is still about 2.2×
 faster than V5's fused kernel (99.6 ms). The roofline point measures arithmetic
 rate inside one kernel; the end-to-end tables above measure search speed.
-Moving V5 onto the 8 × 8 tile is the obvious next step, but it was not done.
 
 Achieved occupancy and stall reasons were not part of this counter collection,
 so the profile does not establish which in-kernel cost dominates. Further work
