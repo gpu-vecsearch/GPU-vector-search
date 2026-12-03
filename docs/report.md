@@ -1,6 +1,7 @@
-# Report
+# GPU Vector Search, from Naive to Tensor Core
 
-TODO: add the final project report.
+ECE 759 final project: exact squared-L2 k-nearest-neighbor search on SIFT1M.
+The sections below describe the available baseline and GPU implementations.
 
 ## Baselines and hardware ceilings
 
@@ -165,3 +166,376 @@ sbatch slurm/v3_test.sbatch                         # correctness test
 sbatch --export=ALL,VERSION=v3 slurm/bench.sbatch   # benchmark sweep -> results/benchmark.csv
 sbatch slurm/ncu.sbatch                             # Nsight Compute -> results/ncu/, results/roofline.csv
 ```
+
+## v4: Tiled CUDA
+
+v4 computes distances as a matrix product, ‖q − x‖² = ‖q‖² − 2 q·x + ‖x‖², so the expensive part is C = Q·Xᵀ, and computes that product with a shared-memory tiled GEMM. Each database slice loaded on-chip now serves 64 queries instead of one. Top-k selection is unchanged from v3. v4 is exact, up to 26× faster than v3 at large batches, and moves the distance kernel from 0.74 to 21.7 FLOP/byte on the roofline.
+
+Code: [`src/cuda/v4_tiled.cu`](../src/cuda/v4_tiled.cu), [`src/cuda/topk.cu`](../src/cuda/topk.cu) (shared with v3), test [`tests/test_search.cpp`](../tests/test_search.cpp).
+
+### Design
+
+**Norms.** `row_norms_kernel` computes ‖x‖² for every database vector and ‖q‖² for every query, once per `search()` call. One warp handles one vector: each lane sums every 32nd element and the lanes combine their sums with warp shuffles.
+
+**Distance kernel (default: register-blocked).** `dist_regtile_kernel` computes a 64 × 64 tile of the distance matrix (64 queries × 64 database vectors) per block of 16 × 16 threads. It walks the 128 dimensions in steps of 16:
+
+1. The block loads a 64 × 16 slice of the queries and a 64 × 16 slice of the database into shared memory. Consecutive threads read consecutive floats, so the loads are coalesced. The slices are stored transposed and padded by one float to avoid bank conflicts.
+2. Each thread reads 4 query values and 4 database values from shared memory into registers and performs all 4 × 4 = 16 multiply-adds from registers. Every value read from shared memory therefore feeds 4 multiply-adds.
+3. After the last slice, each thread writes its 16 outputs as ‖q‖² + ‖x‖² − 2·(q·x).
+
+A thread's 4 × 4 outputs are spread out (rows ty + 16a, columns tx + 16b) rather than contiguous, which keeps shared-memory reads conflict-free and each warp's stores contiguous. Fixed-size loops are fully unrolled so the 16 accumulators stay in registers. The compiler reports 64–66 registers per thread, 0 bytes of spills and 8.3 KB of shared memory. Registers limit the kernel to 3 blocks (768 threads) per SM.
+
+**Distance kernel (comparison: simple tiling).** Building with `-DV4_SIMPLE_TILING` (`make v4-simple`) uses `dist_tiled_kernel` instead: the textbook 32 × 32 shared-memory tile with one output per thread. Each value loaded from global memory is reused 32 times, but every multiply-add needs two shared-memory reads. It uses 32–40 registers per thread with no spills. We keep it to measure what register blocking adds.
+
+**Top-k and memory limit.** As in v3, the distance kernel writes a chunk of the B × N matrix to global memory and `topk_rows_device` (one block of 256 threads per query) selects the k smallest per row. The chunk size uses the same rule as v3: the number of distance rows that fit in 80% of free device memory.
+
+**Exactness of the expanded form.** Expanding the square can lose precision when ‖q‖² + ‖x‖² is much larger than the distance. SIFT1M components are integers from 0 to 255 and d = 128, so every norm, dot product and partial sum is an integer below 2²⁴ and is exact in FP32. The expanded form therefore gives bit-identical distances to the direct form on this data.
+
+### Correctness
+
+**Unit test.** `tests/test_search.cpp` (the same test as v3) passes for both kernels on the RTX 4000 Ada, with exact matches of indices and distances, including tie order. The cases cover dimensions that are not a multiple of the tile (d = 7, 16), database sizes that are not a multiple of 64 (N = 50, 1,000, 4,097), fewer queries than a tile (B = 2, 3, 5), k across the template buckets, and N = 200,000 with B = 128 and B = 1,024.
+
+**SIFT1M.** recall@10 is identical to v3's at every batch size: 1.0000 for 1 and 10 queries, 0.9990 for 100, and 0.9994 for 1,000 and 10,000. The tie-aware recall is 1.0000 at every batch size, for both kernels:
+
+| Batch | recall@10 | tie-aware recall@10 | misses | misses at exactly the 10th true distance | misses farther |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 1.0000 | 1.0000 | 0 | 0 | 0 |
+| 10 | 1.0000 | 1.0000 | 0 | 0 | 0 |
+| 100 | 0.9990 | 1.0000 | 1 | 1 | 0 |
+| 1,000 | 0.9994 | 1.0000 | 6 | 6 | 0 |
+| 10,000 | 0.9994 | 1.0000 | 56 | 56 | 0 |
+
+These are the same misses as v3's, so v4 is exact up to distance ties.
+
+### Performance
+
+Same setup as v3: SIFT1M, k = 10, RTX 4000 Ada, median of 5 timed `search()` calls after one warm-up, including host–device transfers.
+
+| Batch | v3 | v4-simple | v4 | v4 vs v3 | v4 vs v4-simple | FAISS end-to-end |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 35.1 ms | 37.8 ms | 37.3 ms | 0.94× | 1.01× | 36.7 ms |
+| 10 | 57.7 ms | 38.3 ms | 37.2 ms | 1.5× | 1.03× | 36.1 ms |
+| 100 | 285.1 ms | 59.0 ms | 46.9 ms | 6.1× | 1.26× | 37.6 ms |
+| 1,000 | 2.57 s | 268.8 ms | 168.3 ms | 15.2× | 1.60× | 64.4 ms |
+| 10,000 | 24.9 s | 1.93 s | 954.5 ms | 26.1× | 2.02× | 353.9 ms |
+
+In throughput, v4 goes from 26.8 queries/s at one query to 10,476 queries/s at 10,000, where v3 levels off at about 400.
+
+- **The speedup grows with the batch.** Each database tile loaded on-chip is reused by 64 queries, so the more queries there are, the less database traffic each one costs. v3 pays a full pass over the database per query at every batch size.
+- **At 1–10 queries the database copy dominates.** All versions, including FAISS end-to-end, take about 36 ms there, which is the ~30 ms fixed cost of copying 512 MB to the GPU (see Baselines). v4 is 2.2 ms slower than v3 at one query. Most of that is computing the norms of all 1M database vectors (about 1.5 ms in the profile below), which v3 does not need.
+- **Register blocking matters more as the GEMM grows.** v4 and v4-simple are equal at small batches and v4 is 2.0× faster at 10,000 queries, where the distance kernel dominates.
+- **FAISS end-to-end is still 2.6–2.7× faster** at 1,000–10,000 queries. The roofline below shows why.
+
+### Roofline analysis
+
+We profiled one `search()` call on 1,000 queries for each kernel variant (`slurm/ncu.sbatch`), at base clocks as for v3.
+
+| | v4 distance (register-blocked) | v4-simple distance | Top-k | Norms (2 launches) |
+| --- | ---: | ---: | ---: | ---: |
+| Time | 73.3 ms | 217.8 ms | 16.5 ms | 1.6 ms |
+| FP32 operations | 265.2 GFLOP | 265.2 GFLOP | ~0 | 0.39 GFLOP |
+| DRAM traffic | 12.3 GB | 20.5 GB | 4.05 GB | 0.52 GB |
+| Arithmetic intensity | 21.7 FLOP/byte | 12.9 FLOP/byte | — | 0.74 FLOP/byte |
+| Achieved compute | 3,618 GFLOP/s (19.6% of peak) | 1,218 GFLOP/s (6.6%) | — | — |
+| Achieved DRAM bandwidth | 167.2 GB/s (49%) | 94.2 GB/s (28%) | 245.2 GB/s (72%) | 332 GB/s (97%) |
+| SM throughput (% of peak) | 94.9% | 73.9% | 44.6% | 18.2% |
+
+In v4, the distance kernel takes 80% of the GPU time, top-k 18% and the norms 2%.
+
+The counters match the design:
+
+- **FLOPs.** 2 × B × N × d = 256 GFLOP for 1,000 queries. The kernel computes 1,024 query rows because 1,000 is not a multiple of the 64-row tile: 2 × 1,024 × 10⁶ × 128 = 262 GFLOP. Adding the norm epilogue (a few FLOPs per output) accounts for the measured 265.2 GFLOP.
+- **DRAM traffic.** The 4 GB distance matrix is written once. The database is read once per row of query tiles: 16 tiles of 64 for v4 (16 × 512 MB = 8.2 GB, 12.3 GB in total) and 32 tiles of 32 for v4-simple (16.4 GB, 20.5 GB in total). L2 is far smaller than the 512 MB database, so a database tile is not still cached when the next row of query tiles needs it.
+- **Arithmetic intensity.** Reuse raised it from 0.74 FLOP/byte (v3) to 12.9 (simple) and 21.7 (register-blocked), 29× more work per byte moved.
+
+**What limits the distance kernel.** At 21.7 FLOP/byte the kernel sits below the ridge point (54 FLOP/byte), so the roofline model classes it as memory-bound. The counters disagree: DRAM runs at only 49% of its peak while the SMs are 95% busy. The kernel is limited by instruction throughput inside the SM, not by memory. Only 19.6% of peak goes to FMAs, so most issue slots go to other instructions: shared-memory loads, address arithmetic, bounds checks and the stores of the distance matrix. We did not break the instruction mix down further.
+
+**Comparison with cuBLAS.** cuBLAS SGEMM computes the same Q·Xᵀ for 1,000 queries in 20.4 ms at boost clocks (12.5 TFLOP/s). Our kernel takes 73.3 ms at base clocks. Scaled by the ratio of the measured and profiled FP32 peaks (21.5 / 18.4 = 1.17), that is roughly 63 ms at boost clocks, about 3× slower than cuBLAS. That gap explains most of the distance to FAISS.
+
+**Top-k is now a real cost.** It reads the 4 GB matrix at 245 GB/s, 72% of the DRAM peak, and takes 18% of the GPU time. A faster scan can save at most about a quarter of that, because it is already close to the bandwidth limit. Removing the read entirely requires not writing the matrix, which is v5's job.
+
+**Small batches behave differently.** We also profiled 10 queries:
+
+| Kernel (10 queries) | Time | Notes |
+| --- | ---: | --- |
+| Distance (register-blocked) | 4.56 ms | 3,610 GFLOP/s, but one 64-row query tile holds only 10 real queries, so 84% of the FLOPs are padding |
+| Top-k | 2.14 ms | reads 40 MB at 19 GB/s, 5.6% of the DRAM peak |
+| Norms (2 launches) | 1.56 ms | the same as at 1,000 queries |
+
+Top-k launches one block per query, so 10 queries give 10 blocks of 256 threads to scan 1M distances each, and most of the GPU sits idle. At the bandwidth it reaches for 1,000 queries, the same 40 MB would take about 0.16 ms, 13× less. Splitting each row across many blocks and merging the partial lists would recover this. At 1–10 queries the end-to-end latency is still dominated by the ~30 ms database copy, so the gain would show in kernel time rather than in the benchmark table.
+
+### What v4 tells the later versions
+
+- **Reuse works, and more is available.** Each step of reuse (one query per load in v3, 32 in v4-simple, 64 in v4) raised throughput. Larger tiles per thread (for example 8 × 8 outputs), vectorized `float4` shared-memory loads and double-buffered tiles are the standard next steps toward cuBLAS.
+- **The database is still re-read 16 times at 1,000 queries.** Launching the grid so that consecutive blocks share a database tile instead of a query tile might let L2 serve the re-reads. We have not tested this.
+- **The distance matrix is now the bottleneck after the GEMM.** Writing it (4 GB per 1,000 queries) and reading it back for top-k cost about as much DRAM traffic as the database reads. That is exactly what the fused top-k in v5 removes.
+- **Register budget for fusion.** The register-blocked kernel already uses 64–66 registers per thread. A fused kernel that also keeps a top-k list per thread has room for about 20 more before occupancy drops from 3 to 2 blocks per SM.
+
+### Reproducing
+
+```bash
+sbatch slurm/v4_test.sbatch                                             # correctness test
+sbatch --export=ALL,VERSION=v4 slurm/bench.sbatch                       # benchmark sweep -> results/benchmark.csv
+sbatch --export=ALL,VERSION=v4-simple slurm/bench.sbatch                # simple-tiling comparison
+sbatch --export=ALL,VERSION=v4,BATCH=1000 slurm/ncu.sbatch              # Nsight Compute -> results/ncu/, results/roofline.csv
+sbatch --export=ALL,VERSION=v4-simple,BATCH=1000 slurm/ncu.sbatch
+sbatch --export=ALL,VERSION=v4,BATCH=10 slurm/ncu.sbatch                # small-batch profile
+```
+
+Some Euler nodes carry both GPU models under the same Slurm GPU type, so a job can land on an RTX 4000 SFF Ada. `slurm/require_gpu.sh` stops such jobs before they run; resubmit them.
+
+## v5: Fused CUDA top-k
+
+V5 preserves V4's register-blocked distance computation and performs top-k
+selection inside the distance kernel. It avoids materializing the dense B×N
+distance matrix. On the full-size RTX 4000 Ada, the final implementation is
+8.53× faster than same-job V4 at B=10,000/k=100, but has 34.0% higher latency
+at B=10,000/k=10. Fusion is a memory/selection tradeoff, not a universal speedup.
+
+Code: [`src/cuda/v5_fused.cu`](../src/cuda/v5_fused.cu) implements `search()`,
+allocation, transfers and hierarchical merging; its private include
+[`src/cuda/v5_tiled.cuh`](../src/cuda/v5_tiled.cuh) contains the tiled fused
+kernel. They compile together into one V5 implementation. Tests:
+[`tests/v5_correctness.cpp`](../tests/v5_correctness.cpp) and the shared
+[`tests/test_search.cpp`](../tests/test_search.cpp).
+
+### Design
+
+**Distance reuse from V4.** The kernel evaluates ‖q‖² + ‖x‖² − 2q·x. Database
+norms are computed once per `search()` call, and query norms once per internal
+batch. The GEMM uses 64 database columns, 16 dimensions per shared-memory
+slice, padded/transposed operand tiles, and 4×4 register outputs per thread.
+Query tiles contain 8/16/32/64 rows; larger k limits the maximum tile to 32
+or 16 rows to control resource use. The host processes at most 128 queries
+per internal batch and copies the database only once per search call.
+
+**On-chip selection.** Each block scans a chunk of up to 4,096 database
+vectors in 64-vector tiles. Completed distances enter a compact shared buffer
+rather than a global distance matrix. A warp owns one query during selection.
+Its lanes sort the 64 incoming pairs descending with a bitonic network, then
+merge them with the ascending retained list. Distances and indices travel
+together, ordered lexicographically: smaller distance first, then smaller ID.
+The temporary register network has 128/256/512 slots for k≤64/128/256.
+Strides below 32 use lane shuffles; larger strides exchange registers within
+a lane. Only the best k entries are written back to shared memory.
+
+A candidate that cannot beat the retained kth pair is rejected exactly.
+Queries with no improving candidate skip selection, and a whole block skips
+it when none of its queries improves. All vectors still participate in distance
+computation: this is exhaustive search, not approximate database pruning.
+Sorting stages do not require full-block barriers; barriers remain around the
+shared GEMM operands and when publishing retained lists for the next tile.
+
+**Hierarchical merge and exactness.** Each chunk writes only k distance/index
+pairs to global memory. A warp merges up to 32 sorted chunk lists by reducing
+their cached heads with shuffles; the winning lane advances its list. Repeating
+this process reduces SIFT1M's 245 chunk lists to 8 lists and then one result.
+A point outside its chunk's top-k already has k preceding points in that chunk,
+so it cannot enter the global top-k under the same ordering. This argument
+also applies at each merge level. Inactive/exhausted lanes carry
+`(infinity, INT_MAX)`; final missing entries are converted to `(-1, infinity)`.
+
+**Memory and interface.** V5 implements the same host-pointer `search()`
+interface as V3/V4 and returns sorted query-major outputs. It supports
+1≤k≤256, positive dimensions and 1≤N≤INT_MAX, including k>N padding; B=0 or
+k=0 is a no-op. Invalid arguments and checked allocation-size overflow throw
+exceptions; CUDA failures include operation context and allocated buffers
+are freed through RAII. Input components must be finite and norms/dot products
+must fit FP32. For general floating-point data, the expanded formula can round
+differently from direct subtraction. For SIFT1M's integer components in 0–255
+and d=128, intermediates remain integer-valued below 2²⁴ and the formula is
+exact in FP32.
+
+At B_internal=128, N=1,000,000 and k=10, partial lists require 2.39 MiB and
+merge scratch 0.078 MiB, compared with 488.28 MiB for a dense FP32 distance
+matrix for that internal batch. This excludes the database, norms, queries
+and final output allocations. Dynamic selection storage at BM=64/k=10 is
+38,480 bytes/block; it is separate from static shared operand storage.
+
+### Correctness
+
+Final job **138671**, source `10dc24b`, ran on euler03 with CUDA 13.0,
+driver 580.159.04, and full-size RTX 4000 Ada UUID
+`GPU-a5eb5ef0-7c50-1520-d1f6-14bb761578c3`. It completed successfully (`0:0`).
+
+- **49 generated-data cases plus argument checks** passed against full sorting.
+  They cover d=1/31/32/33/128/129, query and database tails, k bucket boundaries,
+  k=N, k>N, all ties, and multi-level chunk merges, including N=4,194,305.
+- **Four shared V5 cases** had zero index/distance mismatches. Unchanged V4
+  passed the same four shared cases in this allocation.
+- **17 focused cases plus argument checks per sanitizer** passed memcheck,
+  racecheck and synccheck, with zero errors and zero racecheck hazards/warnings.
+- **All 30 SIFT1M configurations** (V4, tiled V5 and direct V5; five batches;
+  k=10/100) had tie-aware recall 1.0, with zero farther or invalid/duplicate IDs.
+
+For final V5, ordinary recall@10 is 1.0 at B=1/10, 0.9990 at B=100, and
+0.9994 at B=1000/10000. Recall@100 is 1.0 through B=100 and 0.9999 for
+B=1000/10000. Every discrepancy is tied at the ground-truth kth distance,
+not a more distant neighbor. The exact logged recall diagnostics and timings
+are preserved alongside the CSV in
+[`results/v5_warp_tiled/138671/`](../results/v5_warp_tiled/138671/).
+
+### Performance
+
+SIFT1M (N=1,000,000, d=128), one warm-up and five timed `search()` calls per
+configuration. The shared driver uses host `steady_clock` wall time; V5's
+blocking result copies complete GPU work before returning. These are
+**end-to-end search times**, including allocation, norms, kernel launches,
+selection, merging and host/device transfers, excluding dataset loading and
+recall checking. They are not CUDA-event kernel-only timings.
+
+| Batch | k | Same-job V4 ms | V5 ms | V5 queries/s | V4/V5 latency ratio |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 10 | 37.397 | 35.453 | 28.2 | 1.055× |
+| 10 | 10 | 37.310 | 34.793 | 287.4 | 1.072× |
+| 100 | 10 | 46.875 | 47.509 | 2104.9 | 0.987× |
+| 1000 | 10 | 168.058 | 158.560 | 6306.8 | 1.060× |
+| 10000 | 10 | 947.968 | 1269.815 | 7875.2 | 0.747× |
+| 1 | 100 | 63.414 | 36.465 | 27.4 | 1.739× |
+| 10 | 100 | 64.324 | 36.210 | 276.2 | 1.776× |
+| 100 | 100 | 81.760 | 52.727 | 1896.5 | 1.551× |
+| 1000 | 100 | 1816.623 | 213.603 | 4681.6 | 8.505× |
+| 10000 | 100 | 15508.775 | 1817.902 | 5500.8 | 8.531× |
+
+Ratios above one favor V5. V4 and V5 were rebuilt and measured sequentially
+in the same allocation; V4 figures here therefore differ slightly from the
+independent V4 sweep in the preceding section. Small median differences do
+not establish statistical significance; no confidence intervals were measured.
+
+- **Larger k benefits most.** At B=10,000/k=100, V5 reduces latency from
+  15.509 s to 1.818 s. Removing the dense intermediate and changing selection
+  together yields this gain; the experiment does not isolate fusion alone.
+- **Small k can regress.** At B=100/k=10 V5 has 1.4% higher latency; at
+  B=10,000/k=10 it has 34.0% higher latency. Saving memory traffic does not
+  guarantee a win when fused selection and scheduling add work. The profile below quantifies k=10 at B=1000; it does not by itself isolate
+  the cause of the B=10000 regression.
+- **Tiling improves the direct-distance V5 baseline.** At B=10,000, the
+  same-job direct variant takes 14.593 s/18.508 s at k=10/100, giving final-V5
+  speedups of 11.49×/10.18×. Direct V5 is still faster at B=1 for both k values.
+- **FAISS remains stronger at k=10.** At B=10,000, final V5 takes 1269.815 ms
+  versus the separately measured FAISS end-to-end 353.857 ms (3.59× lower
+  latency for FAISS on the same model). This is not a same-allocation comparison.
+  The resident FAISS mode retains its database, so it is not equivalent to our
+  per-call host-pointer interface. No FAISS k=100 result is claimed.
+
+![Final V4, tiled V5 and direct V5 comparison](../results/plots/v5_tiled_final.png)
+
+### Roofline analysis and limitations
+
+Final-kernel job **138727** profiled B=1000/k=10 on full-size RTX 4000 Ada,
+UUID `GPU-aa74fa1f-f0dd-1da5-1868-2960590c9d8f`, using Nsight Compute 2025.3.
+The CUDA model check passed before profiling. All **33 launches** were captured:
+nine norm launches (one database, eight query batches), eight fused tiled
+launches and sixteen merge launches. Both profiler passes had tie-aware recall
+1.0 with zero farther or invalid/duplicate IDs. Euler's HEAD was confirmed
+as `0ade198` afterward, with no tracked changes in the V5 source/Makefile;
+its numerical CUDA code matches the final benchmark revision `10dc24b`.
+
+| Metric, summed over launches | Norms | Tiled distance + selection | Merge |
+|---|---:|---:|---:|
+| Launches | 9 | 8 | 16 |
+| Kernel time at profiling clocks | 1.578 ms | 186.592 ms | 0.146 ms |
+| FP32 work | 0.385 GFLOP | 265.144 GFLOP | 0 counted FP32 FLOPs |
+| DRAM read + write traffic | 0.518 GB | 8.290 GB | 0.0166 GB |
+| Arithmetic intensity | 0.744 FLOP/byte | 31.982 FLOP/byte | Not meaningful for comparison/shuffle work |
+| Achieved compute | 244.2 GFLOP/s | 1421.0 GFLOP/s | — |
+| Achieved DRAM bandwidth | 328.1 GB/s | 44.43 GB/s | 114.0 GB/s |
+
+The fused kernel accounts for **99.08% of summed GPU kernel time**; norms
+account for 0.84% and merging 0.08%. The profiler counts FP32 instructions as
+2×FFMA + FADD + FMUL, including padding and epilogue work, not just useful
+2BNd dot-product operations. Integer comparisons, address calculations and
+shuffles contribute time but not FP32 FLOPs; the merge therefore does not
+have a useful FP32 roofline point.
+
+For the fused kernel, the measured profile peaks are 18.432 TFLOP/s and
+341.697 GB/s, giving a ridge at 53.942 FLOP/byte. Its intensity of 31.982 is
+below that ridge. The corresponding memory roof is about 10.93 TFLOP/s,
+while achieved compute is 1.421 TFLOP/s: **13.00% of the modeled roof** and
+7.71% of peak FP32 throughput. The script's `memory` classification identifies
+the lower ideal roof; it does **not** demonstrate bandwidth saturation. DRAM
+reaches only 13.0% of peak, while the reported SM-throughput metric averages
+49.1%. On-chip selection, scheduling and resource use remain relevant costs.
+
+The launch metadata reports **134 registers/thread** (136 allocated),
+48,128 allocated shared bytes/block, and a 65,536-byte shared-memory
+configuration. Both the register and shared-memory occupancy limits are one
+256-thread block per SM. Thus the smaller selection buffer did not establish
+increased occupancy. Achieved occupancy and the dominant stall reason were
+not part of this raw counter collection; the resource limits alone do not
+prove which stall dominates. Further tuning could investigate register use, shared-memory carveout and
+selection instruction cost. Those are future experiments, not established
+performance gains.
+
+![Full-size Ada kernel roofline, with final tiled V5 and historical direct V5 labeled separately](../results/plots/roofline.png)
+
+The older direct-distance profile (332.2 GB/s; 97.2% of its own memory roof)
+is labeled **V5 direct baseline**, separately from final tiled V5. The earlier
+SFF diagnostic guided the register-selection experiment; its timings and
+occupancy are not used as final full-size Ada results. This final profile
+covers B=1000/k=10 only and is not extrapolated to k=100 or B=10000.
+The 12.2-second and 85.6-second whole-search times printed during the two
+Nsight passes include replay/instrumentation overhead; neither replaces the
+uninstrumented five-run benchmark medians above. Profile and benchmark used
+the same GPU model but different physical cards and clock conditions.
+Raw counters, log, source confirmation and reproducible summary are archived in
+[`results/v5_warp_tiled/roofline-138727/`](../results/v5_warp_tiled/roofline-138727/).
+Historical experiment details remain in
+[`v5_development_history.md`](v5_development_history.md).
+
+### Reproducing
+
+Submit from the repository root on Euler. The dataset download/check script
+runs once on a login node; compilation, tests, profiling and benchmarks run
+only within Slurm compute allocations:
+
+```bash
+bash scripts/get_sift1m.sh
+sbatch --export=ALL,BATCHES="1 10 100 1000 10000",KS="10 100",REPEAT=5 slurm/v5_tiled_check.sbatch
+```
+
+The job records model/UUID/source/compiler, runs correctness and sanitizers on
+either Ada model, and benchmarks only if CUDA confirms full-size Ada. An SFF
+allocation prints `BENCHMARKS SKIPPED` and produces no benchmark CSV. Team node
+exclusions remain in place; no GPU outside the allocation is selected manually.
+Outputs are isolated by job ID under `results/v5_tiled_trial/`.
+
+The retained optional baseline uses `-DV5_DIRECT_DISTANCE` and the separate
+`build/bench_v5_direct` target. Normal `make v5` builds the final tiled/fused
+version. After retrieving the archived final sweep, run locally:
+
+```bash
+python3 scripts/v5_tiled_results.py --promote --plot
+```
+
+This checks all 30 CSV/log records, successful accounting and tie-aware
+correctness, reproduces comparison tables/plots, and publishes ten official
+V5 rows. Historical direct rows are retained in
+`results/v5_warp_tiled/legacy_shared_v5.csv`. Other versions' rows are preserved.
+
+The final full-size Ada profile was obtained with the existing shared Nsight
+job, preceded by the CUDA device check. This requests up to 100 launches so
+all 33 launches are captured; compilation and profiling stay in Slurm:
+
+```bash
+sbatch --partition=instruction --gres=gpu:1 --exclude=euler01,euler04 \
+  --ntasks=1 --cpus-per-task=1 --mem=8G --time=00:30:00 \
+  --job-name=v5-final-roofline --output=results/%x-%j.out --error=results/%x-%j.err \
+  --export=ALL,VERSION=v5,BATCH=1000,K=10,LAUNCHES=100,MAKEFLAGS=-B \
+  --wrap='set -e
+module load nvidia/cuda/13.0.0
+make -B build/v5_gpu_check
+./build/v5_gpu_check "NVIDIA RTX 4000 Ada Generation"
+bash slurm/ncu.sbatch'
+```
+
+For the archived profile, run locally:
+
+```bash
+python3 scripts/v5_tiled_roofline.py --publish --plot
+```
+
+This verifies device identity, all 33 launches and required counters before
+reproducing the summary and roofline figure. It updates only the final profile
+in `results/roofline.csv`, preserves other profiles, and never modifies benchmark
+CSV rows. The large `.ncu-rep` file stays on Euler and remains git-ignored.

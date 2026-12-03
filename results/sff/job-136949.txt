@@ -1,0 +1,12 @@
+job=136949 host=euler04.engr.wisc.edu
+commit=c6d21add1a7e7484da8abcb3bec8a079b42abb8d
+version=v5 label=v5-sff-baseline batches=1 k=10 repeat=5
+cuda_module=nvidia/cuda/11.8.0
+Tracked working-tree changes at build time:
+name, driver_version, memory.total [MiB]
+NVIDIA RTX 4000 SFF Ada Generation, 580.159.04, 20475 MiB
+nvcc: NVIDIA (R) Cuda compiler driver
+Copyright (c) 2005-2022 NVIDIA Corporation
+Built on Wed_Sep_21_10:33:58_PDT_2022
+Cuda compilation tools, release 11.8, V11.8.89
+Build cuda_11.8.r11.8/compiler.31833905_0
