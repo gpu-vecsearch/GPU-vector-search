@@ -1,5 +1,6 @@
 #include "cpu_topk.h"
-
+#include <cstdlib>
+#include <string>
 #include <algorithm>
 #include <stdexcept>
 #include <limits>
@@ -278,8 +279,19 @@ void search_blocked(
         return;
 
     // Tunable blocking parameters
-    constexpr std::size_t QUERY_BLOCK = 16;
-    constexpr std::size_t BASE_BLOCK = 512;
+    const char* qb_env = std::getenv("QUERY_BLOCK");
+    const char* bb_env = std::getenv("BASE_BLOCK");
+
+    const std::size_t QUERY_BLOCK =
+        qb_env ? std::stoul(qb_env) : 16;
+
+    const std::size_t BASE_BLOCK =
+        bb_env ? std::stoul(bb_env) : 512;
+
+    if (QUERY_BLOCK == 0 || BASE_BLOCK == 0)
+    {
+        throw std::invalid_argument("Block sizes must be positive");
+    }
 
     // Process a block of queries
     for (std::size_t qb = 0;
