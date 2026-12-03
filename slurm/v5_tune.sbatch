@@ -1,7 +1,7 @@
 #!/bin/bash
 #SBATCH --job-name=v5-tune
 #SBATCH --partition=instruction
-#SBATCH --gres=gpu:1
+#SBATCH --gres=gpu:3
 #SBATCH --exclude=euler01,euler04
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=1
@@ -12,8 +12,8 @@
 
 # Tuning trial for the tiled V5 chunk length and register cap. Runs the
 # correctness suite under several chunk lengths, then times unchanged V4 and
-# V5 variants in this one allocation. Full-size Ada only: an SFF allocation
-# stops at the GPU check before anything runs. Results go to results/v5_tune/<job>/ and never
+# V5 variants in this one allocation, on one full-size Ada chosen from the
+# three GPUs the job requests (see below). Results go to results/v5_tune/<job>/ and never
 # touch results/benchmark.csv. Not a substitute for v5_tiled_check.sbatch
 # (sanitizers) on the configuration finally chosen.
 # Submit from the repository root with sbatch; never run on a login node.
@@ -28,10 +28,20 @@ exec > >(tee "$OUT/job-${SLURM_JOB_ID}.txt") 2>&1
 module load nvidia/cuda/13.0.0
 echo "job=$SLURM_JOB_ID host=$(hostname) commit=$(git rev-parse HEAD)"
 git status --short --untracked-files=no
-make -B build/v5_gpu_check
-# Full-size Ada only: an SFF allocation stops here before building or running anything.
-./build/v5_gpu_check "NVIDIA RTX 4000 Ada Generation"
-nvidia-smi --query-gpu=name,uuid,driver_version,memory.total --format=csv
+make -B build/v5_gpu_check build/v5_gpu_pick
+# Slurm labels full-size and SFF cards identically, so this job requests three
+# GPUs and uses only a full-size one among them. CUDA_VISIBLE_DEVICES is set
+# to that allocated card's UUID; the other allocated cards stay idle.
+# If none of the three is full-size, the job stops here having run nothing.
+REQUIRED_GPU="NVIDIA RTX 4000 Ada Generation"
+if ! chosen=$(./build/v5_gpu_pick "$REQUIRED_GPU"); then
+    echo "No full-size Ada among this job's GPUs; nothing was run. Resubmit."
+    exit 3
+fi
+export CUDA_VISIBLE_DEVICES="$chosen"
+echo "Selected allocated GPU $chosen"
+./build/v5_gpu_check "$REQUIRED_GPU"
+nvidia-smi --id="$chosen" --query-gpu=name,uuid,driver_version,memory.total --format=csv
 nvcc --version | tail -n 2
 VERIFY_ONLY=1 bash scripts/get_sift1m.sh
 
