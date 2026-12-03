@@ -1,4 +1,4 @@
-.PHONY: v1 v1_1 v1_2 v2 v3 v4 v4-simple v5 v6 clean test-v3 test-v4 test-v4-simple test-v5 data micro cublas
+.PHONY: v1 v1_1 v1_2 v2 v3 v4 v4-simple v4-4x4 v5 v6 clean test-v3 test-v4 test-v4-simple test-v4-4x4 test-v5 data micro cublas
 
 # ---------------------------------------------------------------------------
 # Toolchain
@@ -39,6 +39,7 @@ v2: $(BUILD)/bench_v2
 v3: $(BUILD)/bench_v3 $(BUILD)/test_v3
 v4: $(BUILD)/bench_v4 $(BUILD)/test_v4
 v4-simple: $(BUILD)/bench_v4-simple $(BUILD)/test_v4-simple
+v4-4x4: $(BUILD)/bench_v4-4x4 $(BUILD)/test_v4-4x4
 v5: $(BUILD)/bench_v5
 v6: $(BUILD)/bench_v6
 
@@ -77,7 +78,13 @@ $(BUILD)/bench_v4-simple: $(BENCH_DEPS) src/cuda/v4_tiled.cu $(TOPK_SRC) $(CUDA_
 	$(NVCC) $(NVCCFLAGS) $(CUDA_ARCH) $(CPPFLAGS) -DV4_SIMPLE_TILING -DBENCH_VERSION='"v4-simple"' -o $@ \
 		$(BENCH_SRC) src/cuda/v4_tiled.cu $(TOPK_SRC)
 
-$(BUILD)/bench_v5: $(BENCH_DEPS) src/cuda/v5_fused.cu $(V5_HEADERS) | $(BUILD)
+# v4 with the earlier 4 x 4 register-blocked kernel (dist_regtile_kernel), which
+# produced the results labelled v4-4x4.
+$(BUILD)/bench_v4-4x4: $(BENCH_DEPS) src/cuda/v4_tiled.cu $(TOPK_SRC) $(CUDA_HEADERS) | $(BUILD)
+	$(NVCC) $(NVCCFLAGS) $(CUDA_ARCH) $(CPPFLAGS) -DV4_REGTILE_4X4 -DBENCH_VERSION='"v4-4x4"' -o $@ \
+		$(BENCH_SRC) src/cuda/v4_tiled.cu $(TOPK_SRC)
+
+$(BUILD)/bench_v5:$(BENCH_DEPS) src/cuda/v5_fused.cu $(V5_HEADERS) | $(BUILD)
 	$(NVCC) $(NVCCFLAGS) $(CUDA_ARCH) $(CPPFLAGS) -DBENCH_VERSION='"v5"' -o $@ \
 		$(BENCH_SRC) src/cuda/v5_fused.cu
 
@@ -113,6 +120,13 @@ $(BUILD)/test_v4-simple: tests/test_search.cpp src/cuda/v4_tiled.cu $(TOPK_SRC) 
 
 test-v4-simple: $(BUILD)/test_v4-simple
 	./$(BUILD)/test_v4-simple
+
+$(BUILD)/test_v4-4x4: tests/test_search.cpp src/cuda/v4_tiled.cu $(TOPK_SRC) $(CUDA_HEADERS) include/search.h | $(BUILD)
+	$(NVCC) $(NVCCFLAGS) $(CUDA_ARCH) $(CPPFLAGS) -DV4_REGTILE_4X4 -o $@ \
+		tests/test_search.cpp src/cuda/v4_tiled.cu $(TOPK_SRC)
+
+test-v4-4x4: $(BUILD)/test_v4-4x4
+	./$(BUILD)/test_v4-4x4
 
 $(BUILD)/test_v5: tests/v5_correctness.cpp src/cuda/v5_fused.cu $(V5_HEADERS) include/search.h | $(BUILD)
 	$(NVCC) $(NVCCFLAGS) $(CUDA_ARCH) $(CPPFLAGS) -o $@ \

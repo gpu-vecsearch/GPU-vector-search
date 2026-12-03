@@ -15,5 +15,6 @@ set -euo pipefail
 module load nvidia/cuda   # pin a version if the default changes
 
 nvidia-smi --query-gpu=name,compute_cap --format=csv
-make v4
+make v4 v4-4x4
 ./build/test_v4 200000 128 128 10
+./build/test_v4-4x4 200000 128 128 10

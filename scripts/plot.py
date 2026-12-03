@@ -68,6 +68,7 @@ KERNEL_NAMES = {
     "l2_naive_kernel": "distance",
     "topk_rows_kernel": "top-k",
     "dist_regtile_kernel": "distance",
+    "dist_regtile8_kernel": "distance",
     "dist_tiled_kernel": "distance",
     "row_norms_kernel": "norms",
 }
