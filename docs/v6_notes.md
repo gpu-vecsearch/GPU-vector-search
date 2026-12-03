@@ -52,3 +52,29 @@ End to end (bench 138214 vs 138432, euler04): B=1000 150.0 -> 141.8 ms; B=10000 
 **Not pursued for v6q:** the gain (about 8 ms of 142 at B=1000) is small next to top-k (135 ms at B=10000) and the unexplained non-GPU time (about 300 ms at B=10000). Possible fixes: a smaller output staging tile plus `__launch_bounds__(256, 3)` for 3 blocks/SM, or `cp.async` double buffering. Both lessons apply to v6f, whose shared top-k lists also take shared memory.
 
 **ncu clock.** ncu locks the SM clock at the 1.5 GHz base clock, so kernel times under ncu are longer than under nsys or the benchmark. ncu's tensor peak, 147.4 TFLOP/s, is 24 HMMA x 4096 FLOP x 1.5 GHz. Our measured rate of 1,024 FLOP/clock/SM corresponds to 73.7 TFLOP/s at 1.5 GHz. That is the Tensor Core roof consistent with ncu-measured points; 106.9 TFLOP/s is the same hardware at its boost clock.
+
+## 2026-12-03: warm search() calls are slow because of the previous call's cudaFree
+
+**Symptom** (nsys job 138459, v6q, `CALLS=3`). The 512 MB pageable database upload runs at 24 GB/s in the first `search()` call but at 5.5 GB/s (batch 1000) and 1.9 GB/s (batch 10000) in later calls. That is +73 ms and +254 ms per warm call. Kernel times don't change between calls. This copy accounts for all of the "unaccounted" warm latency found earlier (about 85 ms at B=1000, about 300 ms at B=10000).
+
+**Test** (`micro/h2d_check.cu`, `slurm/v6_h2d.sbatch`, job 139212, euler01, driver 580.159.04, PCIe 4.0 x16). The same 512 MB pageable copy:
+
+| Before the copy | S = 4 GB | S = 16 GB |
+| --- | ---: | ---: |
+| nothing (baseline, 5 repeats) | 20.9 ms (25.7 GB/s) | — |
+| cudaMalloc(S) + cudaFree, buffer never touched | 92.7 ms | 289.9 ms |
+| cudaMalloc(S) + memset + cudaFree | 92.7 ms | 289.9 ms |
+| same, then sleep 2 s | 20.9 ms | 20.9 ms |
+| S still allocated (freed only after the copy) | 20.8 ms | 20.8 ms |
+| search()'s own order | 98.0 ms | 290.0 ms |
+| pinned source instead of pageable | 39.2 ms | 39.9 ms (same as with no free) |
+
+**What it shows.**
+- `cudaFree` of a large buffer returns quickly (2 ms for 4 GB, 7 ms for 16 GB), but it leaves about 17–18 ms of driver work per GB freed: about 72 ms for 4 GB and about 269 ms for 16 GB. That work runs in the background and blocks the **next pageable host-to-device copy** or the **next large cudaMalloc**, whichever comes first. In the 16 GB "held" rounds the copy stays fast, but the next `cudaMalloc(16 GB)` takes 295 ms instead of 4 ms.
+- Writing to the buffer doesn't matter. Only the free does.
+- With enough idle time (2 s), the work finishes in the background and costs nothing.
+- Pinned copies don't wait for it; the next malloc then pays instead. Side note: pinned copies here run at only 13.4 GB/s, below pageable. Not investigated (possibly NUMA placement of the pinned buffer).
+
+**Consequence for benchmarks.** `bench.sbatch` times back-to-back calls. Any version that allocates and frees a large device buffer in every `search()` call pays the previous call's free in the next call's upload. For v6/v6q that is the distance chunk buffer: 4 GB at B=1000, 17 GB at B=10000. Cold calls, or calls spaced out in time, don't pay it. v3/v4 follow the same allocate/free pattern, so their large-batch numbers probably include it too; this hasn't been checked.
+
+**Fix options** (not applied yet): keep the distance buffer alive between calls, or allocate it from a stream-ordered memory pool (`cudaMallocAsync`/`cudaFreeAsync` with a high `cudaMemPoolAttrReleaseThreshold`), so the memory is never returned to the driver. Either way v6/v6q at B=10000 would drop by about 250 ms. v6f doesn't allocate the distance matrix, so it avoids most of the cost by design.
