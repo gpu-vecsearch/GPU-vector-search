@@ -9,6 +9,7 @@
 #include <iostream>
 #include <limits>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 namespace {
@@ -107,27 +108,49 @@ void check_arguments() {
 }
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
     try {
+        if (argc > 2 || (argc == 2 && std::string(argv[1]) != "--sanitizer")) {
+            throw std::invalid_argument("usage: test_v5 [--sanitizer]");
+        }
         check_arguments();
+        if (argc == 2) {
+            // Cover every tiled query-size/k specialization without replaying
+            // the million-vector hierarchy case under instrumentation.
+            for (const std::size_t k : {10, 100, 256}) {
+                for (const std::size_t b : {1, 9, 17, 65}) {
+                    check_case(129, b, 33, k);
+                }
+            }
+            check_case(1025, 2, 31, 100, true);
+            check_case(131073, 2, 1, 10, true);
+            std::cout << "PASS: all V5 sanitizer cases\n";
+            return 0;
+        }
         check_case(1, 1, 1, 1);
         for (const std::size_t d : {1, 31, 32, 33, 128, 129}) {
             check_case(7, 3, d, 1);
             check_case(7, 3, d, 7);
         }
-        check_case(1024, 2, 128, 10);   // Exactly one full chunk.
-        check_case(1025, 3, 128, 64);   // One-element tail: padding and late winner.
-        check_case(2051, 33, 33, 10);   // Three chunks and two query batches.
+        check_case(1024, 2, 128, 10);   // Sixteen complete 64-vector database tiles.
+        check_case(1025, 3, 128, 64);   // One-element database-tile tail and late winner.
+        check_case(2051, 33, 33, 10);   // Query-tile and database-tile tails.
         check_case(2051, 3, 128, 64, true);  // Equal distances across chunks.
         check_case(64, 2, 128, 64);
         check_case(4097, 5, 128, 100);  // Shared test's larger k and chunk tail.
-        check_case(1025, 2, 33, 256);   // Supported maximum with a padded chunk.
+        check_case(1025, 2, 33, 256);   // Supported maximum with a padded database tile.
         check_case(256, 2, 128, 256);   // k=N at the supported maximum.
         check_case(50, 2, 16, 64);      // k>N: (-1, infinity) output padding.
         check_case(1, 1, 1, 256);       // One real result, 255 padding entries.
-        check_case(32768, 2, 7, 100);   // Exactly 32 chunk lists: one merge level.
-        check_case(32769, 2, 7, 100);   // 33 lists: second level and inactive lanes.
-        check_case(1048577, 1, 1, 10, true);  // 1025 lists: three levels, tied heads.
+        check_case(131072, 2, 7, 100);  // Exactly 32 tiled chunk lists.
+        check_case(131073, 2, 7, 100);  // 33 lists: second level and inactive lanes.
+        check_case(4194305, 1, 1, 10, true);  // 1025 tiled lists: three merge levels.
+        for (const std::size_t k : {10, 100, 256}) {
+            for (const std::size_t b : {1, 9, 17, 65}) {
+                check_case(129, b, 33, k);
+            }
+        }
+        check_case(2051, 129, 33, 10);   // New internal query-batch size: 128+1.
         std::cout << "PASS: all V5 correctness cases\n";
     } catch (const std::exception& error) {
         std::cerr << "FAIL: " << error.what() << '\n';

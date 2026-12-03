@@ -22,8 +22,8 @@ cd "$SLURM_SUBMIT_DIR"
 
 VERSION="${VERSION:-v5}"
 case "$VERSION" in
-    v3|v5) ;;
-    *) echo "Use VERSION=v3 or VERSION=v5" >&2; exit 1 ;;
+    v3|v4|v5) ;;
+    *) echo "Use VERSION=v3, VERSION=v4 or VERSION=v5" >&2; exit 1 ;;
 esac
 LABEL="${LABEL:-$VERSION}"
 RESULTS_DIR="${RESULTS_DIR:-results}"

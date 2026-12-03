@@ -1,12 +1,13 @@
 #include "search.h"
 
-// V5 fused distances and top-k. Warp merging passed the 26-case generated suite,
-// shared driver and memcheck (Euler job 137056), then all ten SIFT1M cases with
-// tie-aware recall 1.0 (job 137059). Both stages used CUDA 13.
+// V5 now defaults to V4-derived tiled GEMM with fused shared-memory selection.
+// This new tiled path needs Euler validation. -DV5_DIRECT_DISTANCE preserves
+// the earlier direct-distance baseline (validated in jobs 137056/137059).
 // V5 conventions (the shared header does not yet specify these):
 // - Host pointers, row-major vectors, sorted query-major outputs.
 // - Distance ties use the smaller database index. Inputs must be finite and
-//   squared distances must fit in FP32; no approximate/pruned search is used.
+//   squared distances, norms and dot products must fit in FP32.
+//   No approximate/pruned search is used.
 // - Supports 1 <= k <= 256, 1 <= N <= INT_MAX, and positive dimension.
 //   If k > N, remaining output slots are (-1, infinity), as in the shared test.
 // - k=0 or B=0 is a no-op. Invalid arguments throw std::invalid_argument;
@@ -14,14 +15,14 @@
 // - Allocates/copies each call and returns after copying results to the host.
 //   Wall-clock search() timing includes transfers; it is not kernel-only timing.
 //
-// A warp computes distances for one (query, database chunk). Lane 0 updates a
-// shared top-k immediately, without writing the full B*N distance matrix.
+// The default reuses V4's register-blocked dot products, selects each tile on
+// chip, and retains top-k across 64 database tiles (4096 database vectors).
 // Warp-level merges combine groups of 32 sorted lists until one list remains.
-// Chunk-local insertion is still serial in lane 0; only the merge changes here.
-// At most 32 queries are processed at once to bound intermediate allocation.
-// Partial lists occupy batch * ceil(N/1024) * k distance/index pairs. At SIFT1M
-// N=1,000,000, batch=32, k=64 this is about 15.3 MiB, versus about 122 MiB
-// for just that batch's dense FP32 distance matrix (excluding all inputs).
+// The optional direct baseline uses warp distances and serial local insertion.
+// At most 128 queries (32 for the direct baseline) are processed per batch.
+// Partial lists occupy batch*ceil(N/chunk_size)*k distance/index pairs.
+// Tiled N=1,000,000, batch=128, k=10 uses about 2.47 MiB for partial lists
+// plus merge scratch, versus 488.28 MiB for that batch's dense FP32 matrix.
 // Hierarchical merging adds scratch for batch*ceil(chunks/32)*k pairs, and
 // reuses the original partial buffer for alternating levels.
 
@@ -36,8 +37,13 @@
 
 namespace {
 constexpr int max_k = 256;
+#ifdef V5_DIRECT_DISTANCE
 constexpr std::size_t chunk_size = 1024;
 constexpr std::size_t query_batch_size = 32;
+#else
+constexpr std::size_t chunk_size = 4096;
+constexpr std::size_t query_batch_size = 128;
+#endif
 constexpr std::size_t merge_width = 32;
 
 void check_cuda(cudaError_t error, const char* operation) {
@@ -77,7 +83,8 @@ __device__ bool precedes(float a_distance, int a_index, float b_distance, int b_
     return a_distance < b_distance || (a_distance == b_distance && a_index < b_index);
 }
 
-// Single-writer helper. Arrays start filled with (infinity, INT_MAX).
+#ifdef V5_DIRECT_DISTANCE
+// Single-writer helper for the archived direct-distance comparison.
 __device__ void retain(float* distances, int* indices, int k, float distance, int index) {
     if (!precedes(distance, index, distances[k - 1], indices[k - 1])) {
         return;
@@ -131,6 +138,9 @@ __global__ void fused_chunks(const float* database, const float* queries,
         partial_indices[output + rank] = best_indices[rank];
     }
 }
+#else
+#include "v5_tiled.cuh"
+#endif
 
 // Exactly one full warp per (query, group of up to 32 sorted input lists).
 // Each lane caches one list's current head. A shuffle argmin chooses the next
@@ -225,6 +235,10 @@ void search(const float* database, const float* queries,
 
     DeviceBuffer<float> device_database(database_elements);
     DeviceBuffer<float> device_queries(product(batch_capacity, dimension));
+#ifndef V5_DIRECT_DISTANCE
+    DeviceBuffer<float> database_norms(database_count);
+    DeviceBuffer<float> query_norms(batch_capacity);
+#endif
     DeviceBuffer<float> partial_distances(partial_elements);
     DeviceBuffer<int> partial_indices(partial_elements);
     DeviceBuffer<float> merge_distances(merge_elements);
@@ -233,15 +247,25 @@ void search(const float* database, const float* queries,
     DeviceBuffer<int> output_indices(product(batch_capacity, k));
     check_cuda(cudaMemcpy(device_database.get(), database, database_bytes, cudaMemcpyHostToDevice),
                "copy database");
+#ifndef V5_DIRECT_DISTANCE
+    v5_row_norms(device_database.get(), database_norms.get(), database_count, dimension);
+#endif
 
     for (std::size_t first = 0; first < query_count;) {
         const std::size_t batch = std::min(batch_capacity, query_count - first);
         check_cuda(cudaMemcpy(device_queries.get(), queries + first * dimension,
                               batch * dimension * sizeof(float), cudaMemcpyHostToDevice), "copy queries");
+#ifdef V5_DIRECT_DISTANCE
         fused_chunks<<<dim3(static_cast<unsigned>(chunks), static_cast<unsigned>(batch)), 32>>>(
             device_database.get(), device_queries.get(), database_count, dimension, chunks,
             static_cast<int>(k), partial_distances.get(), partial_indices.get());
         check_cuda(cudaGetLastError(), "launch fused chunks");
+#else
+        v5_row_norms(device_queries.get(), query_norms.get(), batch, dimension);
+        v5_launch_tiled(device_queries.get(), device_database.get(), query_norms.get(),
+            database_norms.get(), batch, database_count, dimension, chunks, static_cast<int>(k),
+            partial_distances.get(), partial_indices.get(), first == 0 || batch != batch_capacity);
+#endif
         const float* current_distances = partial_distances.get();
         const int* current_indices = partial_indices.get();
         std::size_t current_chunks = chunks;

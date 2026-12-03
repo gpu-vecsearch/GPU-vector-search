@@ -94,6 +94,12 @@ sbatch slurm/ncu.sbatch                             # Nsight Compute -> results/
 
 ## v5: Fused CUDA top-k
 
+**Current development status:** V5 now defaults to V4-derived tiled matrix
+multiplication with fused on-chip selection, described at the end of this
+section. This candidate is pending Euler validation. The measurements below
+refer to the previously validated direct-distance V5 baseline. Those results
+remain archived; they are not claims about the new tiled implementation.
+
 V5 performs exhaustive FP32 squared-L2 search while selecting neighbors inside
 its distance kernel, avoiding the full query-by-database distance matrix.
 The final implementation adds warp-level merging of partial top-k lists.
@@ -290,3 +296,35 @@ and is intentionally git-ignored. Reproduce the profile using:
 ```bash
 sbatch --job-name=v5-ncu --cpus-per-task=1 --export=ALL,VERSION=v5,BATCH=100,K=10,MAKEFLAGS=-B slurm/ncu.sbatch
 ```
+
+### V4-derived tiled fusion candidate (validation pending)
+
+The intended V4-to-V5 progression must preserve reuse across queries. The
+direct-distance baseline above did not include that reuse. The new candidate
+adapts the register-blocked kernel from `src/cuda/v4_tiled.cu` (revision
+`a16c631`) inside V5 without modifying the teammate's implementation. It
+computes norms and `||q||^2 + ||x||^2 - 2 q.x`, with BN=64, BK=16 and a 4x4
+register tile per thread. Query tiles are 8/16/32/64 rows, capped for larger k
+to bound shared-memory use. Internal query batches are at most 128 rows.
+
+Each block scans 4,096 database vectors as sixty-four 64-vector tiles. Instead
+of writing the distance matrix, it sorts each new tile descending in shared
+memory, combines it with the ascending retained list, and uses a bitonic
+merge to retain the best k. The selection layout is rank-major to keep
+warps reading ranks of one query bank-conflict-free. Norm/dot-product loops keep V4's padded
+operand tiles and register blocking. The largest selection allocation is
+68 KiB plus operand tiles; the launcher opts into larger shared memory on Ada.
+Only a chunk's k candidates reach global memory, after which the existing
+hierarchical warp merge produces the final result. This preserves fusion even
+at k=100, where saving every 64-vector tile alone would retain all distances.
+Candidates that cannot beat a query's existing kth entry are rejected exactly.
+Queries with no improving candidates skip the sorting work for that tile;
+whole blocks can skip it when none of their queries has an improving candidate.
+
+`-DV5_DIRECT_DISTANCE` preserves the earlier direct-distance path. Separate
+benchmark binaries and labels prevent mixing its measurements with the tiled
+candidate. New test cases cover all query-tile/k-bucket specializations and
+the 128+1 query tail. `slurm/v5_tiled_check.sbatch` first runs strict tests,
+then focused memcheck/racecheck/synccheck suites, then a short same-job
+comparison of unchanged V4, tiled V5 and direct V5. No speedup or final
+correctness claim is made until that job's output is reviewed.

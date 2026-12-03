@@ -25,5 +25,5 @@ make -B test-v5
 
 # Optional: submit with sbatch --export=ALL,V5_SANITIZE=1 ... to check memory.
 if [[ "${V5_SANITIZE:-0}" == 1 ]]; then
-    compute-sanitizer --error-exitcode 1 ./build/test_v5
+    compute-sanitizer --error-exitcode 1 ./build/test_v5 --sanitizer
 fi

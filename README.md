@@ -53,16 +53,22 @@ Set `CUDA_ARCH` to target one GPU, e.g. `make v3 CUDA_ARCH=-arch=sm_89`.
 | v2 | OpenMP CPU | TODO |
 | v3 | Naive CUDA | Done |
 | v4 | Tiled CUDA | In Progress |
-| v5 | Fused CUDA | Done |
+| v5 | Fused CUDA | V4-derived tiled fusion: validation pending |
 | v6 | WMMA CUDA | TODO |
 
 ## Results
 
-V5 is validated on SIFT1M for all five query batch sizes at k=10 and k=100,
+The archived direct-distance V5 baseline is validated on SIFT1M for all five query batch sizes at k=10 and k=100,
 with tie-aware recall 1.0. Its warp-level merge improves end-to-end latency
 over its serial-merge baseline; at 10,000 queries the speedup is 1.026x for
 k=10 and 1.216x for k=100. The profiled fused kernel reaches 332.2 GB/s,
 about 97.2% of its modeled memory roof on the RTX 4000 Ada.
+
+The current V5 source defaults to a new V4-derived tiled GEMM plus fused
+selection candidate. Its correctness and performance still need Euler results;
+the archived numbers above do not describe this new path. Run
+`sbatch slurm/v5_tiled_check.sbatch` to test it and compare with V4/direct V5.
+Build `build/bench_v5_direct` to retain the earlier direct-distance comparison.
 
 See the [V5 report section](docs/report.md#v5-fused-cuda-top-k),
 [benchmark results](results/benchmark.csv),
