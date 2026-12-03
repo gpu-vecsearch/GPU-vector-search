@@ -239,7 +239,9 @@ Same setup as v3: SIFT1M, k = 10, RTX 4000 Ada, median of 5 timed `search()` cal
 | 1,000 | 2.57 s | 268.8 ms | 168.3 ms | 147.1 ms | 17.4× | 1.14× | 64.4 ms |
 | 10,000 | 24.9 s | 1.93 s | 954.5 ms | 721.4 ms | 34.5× | 1.32× | 353.9 ms |
 
-In throughput, v4 goes from 27.4 queries/s at one query to 13,861 queries/s at 10,000, where v3 levels off at about 400 (`results/plots/v4_variants.png`).
+In throughput, v4 goes from 27.4 queries/s at one query to 13,861 queries/s at 10,000, where v3 levels off at about 400.
+
+![Throughput vs. batch size for v3 and the three v4 distance kernels](../results/plots/v4_variants.png)
 
 - **The speedup grows with the batch.** Each database tile loaded on-chip is reused by up to 128 queries, so the more queries there are, the less database traffic each one costs. v3 pays a full pass over the database per query at every batch size.
 - **At 1–10 queries the database copy dominates.** All versions, including FAISS end-to-end, take about 36 ms there, which is the ~30 ms fixed cost of copying 512 MB to the GPU (see Baselines). v4 is 1.3 ms slower than v3 at one query, about the time to compute the norms of all 1M database vectors (1.6 ms in the profile below), which v3 does not need.
@@ -261,6 +263,10 @@ We profiled one `search()` call on 1,000 queries for each kernel variant (`slurm
 | SM throughput (% of peak) | 60.8% | 94.9% | 73.9% | 44.9% | 18.1% |
 
 In v4, the distance kernel takes 62% of the GPU time, top-k 35% and the norms 3%. With the 4 × 4 kernel the split was 80%, 18% and 2%.
+
+![Roofline with the three v4 distance kernels, v3 and v5 at their largest profiled batch](../results/plots/roofline_v4.png)
+
+Each tuning step moves the distance kernel up and to the right: more FLOP per DRAM byte, and a larger share of the roof. The tuned kernel sits close to the DRAM slope, which is why it is now memory-bound.
 
 The counters match the design:
 
