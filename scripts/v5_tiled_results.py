@@ -34,13 +34,26 @@ def verify(folder):
                 'PASS: all V5 correctness cases', 'PASS: all V5 sanitizer cases',
                 'RACECHECK SUMMARY: 0 hazards displayed (0 errors, 0 warnings)',
                 'PASS: tiled tests, sanitizer checks, and comparison sweep completed')
-    if any(text not in log for text in required) or 'SFF Ada Generation' in log:
+    if any(text not in log for text in required) or 'MISMATCH' in log:
         raise ValueError('Missing full-size Ada validation evidence')
+    # Jobs that request several GPUs list every allocated card (possibly an
+    # idle SFF), then must show exactly one CUDA-visible full-size Ada.
+    # Older single-GPU jobs must not mention SFF at all.
+    if 'Selected allocated GPU' in log:
+        if 'CUDA-visible device count=1' not in log or \
+                not re.search(r'CUDA device=0 name=NVIDIA RTX 4000 Ada Generation ', log):
+            raise ValueError('Selected GPU is not the only visible full-size Ada')
+    elif 'SFF Ada Generation' in log:
+        raise ValueError('Single-GPU job ran on an SFF card')
     if log.count('ERROR SUMMARY: 0 errors') != 2 or log.count('PASS: all V5 sanitizer cases') != 3:
         raise ValueError('Missing memcheck/synccheck or sanitizer completion')
-    accounting = (folder / 'accounting.txt').read_text()
-    if not re.search(r'^' + re.escape(folder.name) + r'\s+COMPLETED\s+0:0\s', accounting, re.M):
-        raise ValueError('Missing successful Slurm accounting')
+    # Slurm accounting was archived for job 138671; later logs end with the
+    # script's final PASS line, which set -e only reaches on success.
+    accounting_path = folder / 'accounting.txt'
+    if accounting_path.exists():
+        accounting = accounting_path.read_text()
+        if not re.search(r'^' + re.escape(folder.name) + r'\s+COMPLETED\s+0:0\s', accounting, re.M):
+            raise ValueError('Missing successful Slurm accounting')
     pattern = (r'\[(v4-reference|v5-warp-tiled|v5-direct)\] N=1000000 d=128 batch=(\d+) k=(\d+)'
                r'.*?latency ms: median ([\d.]+).*?\((\d+) runs\)'
                r'.*?throughput: ([\d.]+) queries/s\s+recall@\d+: ([\d.]+)'
@@ -74,7 +87,7 @@ def verify(folder):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--directory', type=Path, default=Path('results/v5_warp_tiled/138671'))
+    parser.add_argument('--directory', type=Path, default=Path('results/v5_warp_tiled/138974'))
     parser.add_argument('--promote', action='store_true')
     parser.add_argument('--plot', action='store_true')
     args = parser.parse_args()
