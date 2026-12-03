@@ -47,7 +47,7 @@ int main(int argc, char** argv) {
            std::strcmp(properties.name, "NVIDIA RTX 4000 SFF Ada Generation") == 0)
         : std::strcmp(properties.name, argv[1]) == 0;
     if (!matches) {
-        std::fprintf(stderr, "WRONG GPU: CUDA reports '%s'; require '%s'. No V5 tests or benchmarks were run.\n",
+        std::fprintf(stderr, "GPU MODEL MISMATCH: CUDA reports '%s'; require '%s'.\n",
                      properties.name, argv[1]);
         return 3;
     }

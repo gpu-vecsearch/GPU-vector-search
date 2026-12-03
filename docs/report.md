@@ -383,3 +383,13 @@ updates spanning every k from 1 through 256, with ties and partial 64-entry
 tiles, against full sorting. This checks the network logic, not CUDA execution
 or synchronization. The GPU suite adds ten lane/bucket boundary cases (49
 total generated-data cases) and three focused sanitizer cases (17 total).
+
+Validation policy: `slurm/v5_tiled_check.sbatch` accepts either allocated Ada
+model for correctness and sanitizer checks, recording the model and UUID.
+Only after those checks pass does a second, strict CUDA model check permit
+benchmarking on full-size Ada. A known SFF allocation exits successfully after
+validation with `BENCHMARKS SKIPPED` and creates no benchmark CSV. Any test,
+sanitizer, or CUDA-runtime failure remains a job failure. Test-driver timings
+on SFF are not included in performance comparisons; passing there does not
+replace final correctness/performance confirmation on the target full-size card.
+The dedicated `v5_bench.sbatch` continues to require full-size Ada throughout.
