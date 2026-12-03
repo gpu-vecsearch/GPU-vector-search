@@ -5,7 +5,8 @@
 // implementation: src/cuda/v4_tiled.cu, dist_regtile_kernel, revision a16c631.
 // V4 is unchanged. V5 replaces its global distance stores with shared-memory
 // top-k selection across multiple database tiles, then uses the existing merge.
-// GPU correctness and performance validation of this new path are pending.
+// Shared-selection version passed job 138523. Warp-register selection below
+// is a new optimization candidate; it needs fresh GPU validation.
 
 __global__ void v5_norms_kernel(const float* matrix, float* norms,
                                 std::size_t rows, std::size_t dimension) {
@@ -29,18 +30,55 @@ void v5_row_norms(const float* matrix, float* norms, std::size_t rows, std::size
     check_cuda(cudaGetLastError(), "launch tiled row norms");
 }
 
-// Each comparator owns both slots of a disjoint pair in one sorting stage.
-// A full-block barrier separates stages; distance/index always travel together.
-__device__ __forceinline__ void v5_exchange(float* values, int* indices, int left, int right, bool ascending) {
-    const float ld = values[left], rd = values[right];
-    const int li = indices[left], ri = indices[right];
-    const bool swap = ascending ? precedes(rd, ri, ld, li) : precedes(ld, li, rd, ri);
-    if (swap) {
-        values[left] = rd;
-        indices[left] = ri;
-        values[right] = ld;
-        indices[right] = li;
+// Sorting is private to one warp and one query. Each lane owns ranks
+// lane + 32*slot. Small strides exchange lanes with shuffle; larger strides
+// exchange this lane's registers. Compile-time stages avoid dynamic indexing
+// of the register arrays. All lanes execute every shuffle in an active row.
+template <int STRIDE, int SIZE, bool DESCENDING, int SLOTS>
+__device__ __forceinline__ void v5_warp_stage(float (&values)[SLOTS], int (&indices)[SLOTS]) {
+    // Blocks have x=16: a warp spans two y rows.
+    const int warp_lane = (threadIdx.y * 16 + threadIdx.x) % 32;
+    float next_values[SLOTS];
+    int next_indices[SLOTS];
+    #pragma unroll
+    for (int slot = 0; slot < SLOTS; ++slot) {
+        float other_value;
+        int other_index;
+        if constexpr (STRIDE < 32) {
+            other_value = __shfl_xor_sync(0xffffffffu, values[slot], STRIDE);
+            other_index = __shfl_xor_sync(0xffffffffu, indices[slot], STRIDE);
+        } else {
+            other_value = values[slot ^ (STRIDE / 32)];
+            other_index = indices[slot ^ (STRIDE / 32)];
+        }
+        const int rank = warp_lane + 32 * slot;
+        // SIZE=0 means an ascending bitonic merge, rather than a sort stage.
+        const bool ascending = SIZE == 0 ? true : (((rank & SIZE) == 0) != DESCENDING);
+        const bool want_smaller = ((rank & STRIDE) == 0) == ascending;
+        const bool replace = want_smaller
+            ? precedes(other_value, other_index, values[slot], indices[slot])
+            : precedes(values[slot], indices[slot], other_value, other_index);
+        next_values[slot] = replace ? other_value : values[slot];
+        next_indices[slot] = replace ? other_index : indices[slot];
     }
+    #pragma unroll
+    for (int slot = 0; slot < SLOTS; ++slot) {
+        values[slot] = next_values[slot];
+        indices[slot] = next_indices[slot];
+    }
+}
+
+template <int SIZE, int STRIDE>
+__device__ __forceinline__ void v5_sort_new_tile(float (&values)[2], int (&indices)[2]) {
+    v5_warp_stage<STRIDE, SIZE, true>(values, indices);
+    if constexpr (STRIDE > 1) v5_sort_new_tile<SIZE, STRIDE / 2>(values, indices);
+    else if constexpr (SIZE < 64) v5_sort_new_tile<SIZE * 2, SIZE>(values, indices);
+}
+
+template <int STRIDE, int SLOTS>
+__device__ __forceinline__ void v5_warp_merge(float (&values)[SLOTS], int (&indices)[SLOTS]) {
+    v5_warp_stage<STRIDE, 0, false>(values, indices);
+    if constexpr (STRIDE > 1) v5_warp_merge<STRIDE / 2>(values, indices);
 }
 
 // V4 parameters: BN=64, BK=16, TM=TN=4. BM is 8/16/32/64 queries.
@@ -56,7 +94,6 @@ __global__ void v5_tiled_chunks(const float* queries, const float* database,
     constexpr int BN = 64, BK = 16, TM = 4, TN = 4;
     constexpr int RX = BN / TN, RY = BM / TM;
     constexpr int THREADS = RX * RY;
-    constexpr int NEW_BASE = WORK - BN;
     constexpr int STRIDE = BM + 1;
     static_assert(BM >= 8 && WORK >= 128, "invalid V5 tile");
     __shared__ float s_q[BK][BM + 1];
@@ -64,7 +101,7 @@ __global__ void v5_tiled_chunks(const float* queries, const float* database,
     __shared__ unsigned active[BM];
     extern __shared__ float selection[];
     float* best = selection;
-    int* ids = reinterpret_cast<int*>(selection + STRIDE * WORK);
+    int* ids = reinterpret_cast<int*>(selection + STRIDE * (k + BN));
     const int tx = threadIdx.x, ty = threadIdx.y;
     const int tid = ty * RX + tx;
     const std::size_t q_base = static_cast<std::size_t>(blockIdx.y) * BM;
@@ -73,7 +110,7 @@ __global__ void v5_tiled_chunks(const float* queries, const float* database,
     const std::size_t end = (begin + chunk_size < database_count) ? begin + chunk_size : database_count;
 
     // Rank-major padded layout also makes warp-per-query rank reads conflict-free.
-    for (int e = tid; e < BM * WORK; e += THREADS) {
+    for (int e = tid; e < BM * k; e += THREADS) {
         const int slot = (e / BM) * STRIDE + e % BM;
         best[slot] = CUDART_INF_F;
         ids[slot] = INT_MAX;
@@ -81,17 +118,6 @@ __global__ void v5_tiled_chunks(const float* queries, const float* database,
     __syncthreads();
 
     for (std::size_t x_base = begin; x_base < end; x_base += BN) {
-        // Preserve only ranks [0,k) from the previous tile; clear all other
-        // slots, including padding before the new descending 64-entry list.
-        for (int e = tid; e < BM * WORK; e += THREADS) {
-            if (e / BM >= k) {
-                const int slot = (e / BM) * STRIDE + e % BM;
-                best[slot] = CUDART_INF_F;
-                ids[slot] = INT_MAX;
-            }
-        }
-        __syncthreads();
-
         float dot[TM][TN];
         #pragma unroll
         for (int a = 0; a < TM; ++a) {
@@ -143,7 +169,9 @@ __global__ void v5_tiled_chunks(const float* queries, const float* database,
             for (int b = 0; b < TN; ++b) {
                 const int col = tx + b * RX;
                 const std::size_t x = x_base + col;
-                const int slot = (NEW_BASE + col) * STRIDE + row;
+                const int slot = (k + col) * STRIDE + row;
+                best[slot] = CUDART_INF_F;
+                ids[slot] = INT_MAX;
                 if (q < query_count && x < end) {
                     const float distance = query_norms[q] + database_norms[x] - 2.0f * dot[a][b];
                     // Exact rejection: k retained candidates already precede
@@ -163,39 +191,59 @@ __global__ void v5_tiled_chunks(const float* queries, const float* database,
         }
         if (!__syncthreads_or(thread_has_candidate)) continue;
 
-        // Sort the new tile descending. Any +inf padding precedes its finite
-        // values; earlier padding in the second half is also +inf, so that
-        // entire half is descending. All lanes reach every block barrier.
-        for (int size = 2; size <= BN; size *= 2) {
-            for (int stride = size / 2; stride > 0; stride /= 2) {
-                for (int row = tid / 32; row < BM; row += THREADS / 32) {
-                    if (active[row]) {  // Uniform branch within each warp.
-                        for (int col = tid % 32; col < BN; col += 32) {
-                            const int peer = col ^ stride;
-                            if (peer > col) {
-                                v5_exchange(best, ids, (NEW_BASE + col) * STRIDE + row,
-                                    (NEW_BASE + peer) * STRIDE + row, (col & size) != 0);
-                            }
+        // One warp owns a query during selection. Only k old entries and
+        // 64 new candidates live in shared memory; sorting/merge stages use
+        // registers and shuffles, with no full-block barriers between stages.
+        for (int row = tid / 32; row < BM; row += THREADS / 32) {
+            if (active[row]) {
+                const int lane = tid % 32;
+                float incoming[2];
+                int incoming_ids[2];
+                #pragma unroll
+                for (int slot = 0; slot < 2; ++slot) {
+                    const int shared_slot = (k + lane + 32 * slot) * STRIDE + row;
+                    incoming[slot] = best[shared_slot];
+                    incoming_ids[slot] = ids[shared_slot];
+                }
+                v5_sort_new_tile<2, 1>(incoming, incoming_ids);
+                constexpr int SLOTS = WORK / 32;
+                constexpr int HALF_SLOTS = SLOTS / 2;
+                float values[SLOTS];
+                int indices[SLOTS];
+                #pragma unroll
+                for (int slot = 0; slot < SLOTS; ++slot) {
+                    const int rank = lane + 32 * slot;
+                    values[slot] = CUDART_INF_F;
+                    indices[slot] = INT_MAX;
+                    if (slot < HALF_SLOTS && rank < k) {
+                        values[slot] = best[rank * STRIDE + row];
+                        indices[slot] = ids[rank * STRIDE + row];
+                    }
+                    // Descending half: infinity padding followed by the
+                    // descending 64-entry incoming tile.
+                    if constexpr (SLOTS >= 4) {
+                        if (slot >= SLOTS - 2) {
+                            values[slot] = incoming[slot - (SLOTS - 2)];
+                            indices[slot] = incoming_ids[slot - (SLOTS - 2)];
                         }
                     }
                 }
-                __syncthreads();
-            }
-        }
-        // Merge the ascending retained half with the descending new half.
-        for (int stride = WORK / 2; stride > 0; stride /= 2) {
-            for (int row = tid / 32; row < BM; row += THREADS / 32) {
-                if (active[row]) {
-                    for (int rank = tid % 32; rank < WORK; rank += 32) {
-                        const int peer = rank ^ stride;
-                        if (peer > rank) {
-                            v5_exchange(best, ids, rank * STRIDE + row, peer * STRIDE + row, true);
-                        }
+                v5_warp_merge<WORK / 2>(values, indices);
+                // Finish all shared reads before any lane overwrites retained
+                // entries that another lane may still be loading.
+                __syncwarp();
+                #pragma unroll
+                for (int slot = 0; slot < SLOTS; ++slot) {
+                    const int rank = lane + 32 * slot;
+                    if (rank < k) {
+                        best[rank * STRIDE + row] = values[slot];
+                        ids[rank * STRIDE + row] = indices[slot];
                     }
                 }
             }
-            __syncthreads();
         }
+        __syncthreads();  // Publish every query's retained list before GEMM.
+
     }
 
     for (int e = tid; e < BM * k; e += THREADS) {
@@ -215,9 +263,10 @@ void v5_launch_tile(const float* queries, const float* database,
                     std::size_t query_count, std::size_t database_count,
                     std::size_t dimension, std::size_t chunks, int k,
                     float* partial_distances, int* partial_indices, bool configure) {
-    constexpr int shared_bytes = (BM + 1) * WORK * (sizeof(float) + sizeof(int));
-    // Full query tiles use up to 68 KiB selection storage plus V4 operand tiles.
-    // Opt in to the RTX 4000 Ada's larger per-block shared-memory allowance.
+    const int shared_bytes = (BM + 1) * (k + 64) * (sizeof(float) + sizeof(int));
+    // Allocate only k retained + 64 incoming entries per query. At BM=64,
+    // k=10 this cuts dynamic selection storage from 66,560 to 38,480 bytes.
+    // Keep opt-in configuration for the larger-k specializations.
     if (configure) {
         check_cuda(cudaFuncSetAttribute(v5_tiled_chunks<BM, WORK>,
                     cudaFuncAttributeMaxDynamicSharedMemorySize, shared_bytes), "configure tiled shared memory");
@@ -236,8 +285,8 @@ void v5_choose_query_tile(const float* queries, const float* database,
                           std::size_t query_count, std::size_t database_count,
                           std::size_t dimension, std::size_t chunks, int k,
                           float* partial_distances, int* partial_indices, bool configure) {
-    // Large k requires more slots per query, so cap BM to bound selection
-    // storage at 68 KiB. Small query batches use smaller tiles to reduce padding.
+    // Large k requires more retained entries per query, so cap BM to bound
+    // shared storage. Small query batches use smaller tiles to reduce padding.
     if constexpr (WORK == 128) {
         if (query_count > 32) {
             v5_launch_tile<64, WORK>(queries, database, query_norms, database_norms,

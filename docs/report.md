@@ -367,3 +367,19 @@ achieved occupancy was 16.67%, with no eligible warp in 77% of scheduler cycles.
 This motivates testing smaller shared selection buffers and warp-local sorting.
 It does not prove the same bottleneck or a speedup on full-size Ada. The
 profiler's replay-instrumented whole-search latencies are not benchmark timings.
+
+The next candidate keeps V4's GEMM and replaces shared-memory sorting stages
+with warp-register bitonic sort/merge operations. Each query stores only k old
+entries and 64 incoming entries in shared memory, rather than WORK entries.
+For BM=64/k=10, dynamic selection storage falls from 66,560 to 38,480 bytes.
+The 21 new-tile sort stages and seven merge stages use lane shuffles and local
+register exchanges instead of full-block barriers. A block barrier still
+publishes the retained lists before the next GEMM tile. Compile-time stages
+avoid dynamic register-array indexing. This is an unvalidated optimization
+candidate, labeled `v5-warp-tiled` in the next same-job trial; no GPU performance
+or correctness result is claimed for it yet.
+A CPU model of the shuffle/register comparator mapping passed 3,072 streaming
+updates spanning every k from 1 through 256, with ties and partial 64-entry
+tiles, against full sorting. This checks the network logic, not CUDA execution
+or synchronization. The GPU suite adds ten lane/bucket boundary cases (49
+total generated-data cases) and three focused sanitizer cases (17 total).

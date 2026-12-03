@@ -124,6 +124,9 @@ int main(int argc, char** argv) {
             }
             check_case(1025, 2, 31, 100, true);
             check_case(131073, 2, 1, 10, true);
+            for (const std::size_t k : {65, 128, 129}) {
+                check_case(257, 9, 33, k);  // Register-array bucket boundaries.
+            }
             std::cout << "PASS: all V5 sanitizer cases\n";
             return 0;
         }
@@ -151,6 +154,9 @@ int main(int argc, char** argv) {
             }
         }
         check_case(2051, 129, 33, 10);   // New internal query-batch size: 128+1.
+        for (const std::size_t k : {16, 17, 32, 33, 63, 65, 127, 128, 129, 255}) {
+            check_case(257, 9, 33, k);  // Lane and register-array bucket boundaries.
+        }
         std::cout << "PASS: all V5 correctness cases\n";
     } catch (const std::exception& error) {
         std::cerr << "FAIL: " << error.what() << '\n';

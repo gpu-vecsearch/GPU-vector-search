@@ -47,7 +47,7 @@ make -B build/test_v4 build/bench_v4 build/bench_v5 build/bench_v5_direct
 BATCHES="${BATCHES:-1 100 1000}"
 KS="${KS:-10 100}"
 REPEAT="${REPEAT:-3}"
-for entry in v4:v4-reference v5:v5-tiled-fused v5_direct:v5-direct; do
+for entry in v4:v4-reference v5:v5-warp-tiled v5_direct:v5-direct; do
     binary="${entry%%:*}"
     label="${entry#*:}"
     for k in $KS; do
