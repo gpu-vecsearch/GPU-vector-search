@@ -53,26 +53,29 @@ Set `CUDA_ARCH` to target one GPU, e.g. `make v3 CUDA_ARCH=-arch=sm_89`.
 | v2 | OpenMP CPU | TODO |
 | v3 | Naive CUDA | Done |
 | v4 | Tiled CUDA | In Progress |
-| v5 | Fused CUDA | Warp-register tiled fusion validated; final batch sweep pending |
+| v5 | Fused CUDA | Done: correctness, sanitizers and full-size Ada final sweep passed |
 | v6 | WMMA CUDA | TODO |
 
 ## Results
+
+The current V5 source defaults to V4-derived tiled GEMM plus fused
+warp-register selection. Full-size Ada final job 138671 passed 49 generated-data
+cases, four shared cases, and memcheck/racecheck/synccheck. All 30 five-run
+benchmark configurations achieved tie-aware recall 1.0. At batch 10,000,
+V5 takes 1269.815 ms for k=10 (34.0% higher latency than same-job V4), and
+1817.902 ms for k=100 (8.53x faster than V4). This is a selection/memory
+tradeoff, not a universal V4 speedup. Shared `v5` rows now describe this final
+tiled version; earlier direct results remain archived. See the
+[final comparison plot](results/plots/v5_tiled_final.png) and
+[final measurements](results/v5_warp_tiled/138671/benchmark.csv). Run
+`sbatch slurm/v5_tiled_check.sbatch` to test it and compare with V4/direct V5.
+Build `build/bench_v5_direct` to retain the earlier direct-distance comparison.
 
 The archived direct-distance V5 baseline is validated on SIFT1M for all five query batch sizes at k=10 and k=100,
 with tie-aware recall 1.0. Its warp-level merge improves end-to-end latency
 over its serial-merge baseline; at 10,000 queries the speedup is 1.026x for
 k=10 and 1.216x for k=100. The profiled fused kernel reaches 332.2 GB/s,
 about 97.2% of its modeled memory roof on the RTX 4000 Ada.
-
-The current V5 source defaults to V4-derived tiled GEMM plus fused
-warp-register selection. Full-size Ada job 138662 passed 49 generated-data
-cases, four shared cases, and memcheck/racecheck/synccheck. At batch 1,000,
-its three-run median was 157.401 ms for k=10 (1.07x faster than same-job V4)
-and 210.988 ms for k=100 (8.62x faster). At batch 100/k=10 it was 1.4% slower
-than V4. The final five-batch sweep remains pending; the direct-baseline
-numbers above do not describe this tiled path. Run
-`sbatch slurm/v5_tiled_check.sbatch` to test it and compare with V4/direct V5.
-Build `build/bench_v5_direct` to retain the earlier direct-distance comparison.
 
 See the [V5 report section](docs/report.md#v5-fused-cuda-top-k),
 [benchmark results](results/benchmark.csv),

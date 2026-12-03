@@ -76,6 +76,8 @@ def main():
     parser.add_argument("--promote", action="store_true", help="append official v5 rows to benchmark.csv")
     parser.add_argument("--plot", action="store_true", help="write speedup PNG with matplotlib")
     args = parser.parse_args()
+    if args.promote:
+        parser.error('This compares historical direct-distance baselines. Publish current V5 with scripts/v5_tiled_results.py --promote instead.')
     serial, before = load_sweep(args.serial_dir, "v5-serial", args.serial_log)
     warp, after = load_sweep(args.warp_dir, "v5-warp", args.warp_log)
     if any(before[field] != after[field] for field in ("gpu", "compiler", "build")):

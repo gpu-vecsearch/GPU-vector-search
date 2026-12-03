@@ -94,15 +94,18 @@ sbatch slurm/ncu.sbatch                             # Nsight Compute -> results/
 
 ## v5: Fused CUDA top-k
 
-**Current development status:** V5 now defaults to V4-derived tiled matrix
-multiplication with fused on-chip selection, described at the end of this
-section. This candidate is pending Euler validation. The measurements below
-refer to the previously validated direct-distance V5 baseline. Those results
-remain archived; they are not claims about the new tiled implementation.
+**Final status:** V5 uses V4-derived tiled matrix multiplication with fused
+warp-register selection. Full-size Ada job 138671 passed correctness,
+memcheck/racecheck/synccheck and the complete five-batch, two-k, five-run sweep.
+The final results and design changes are recorded at the end of this section.
+At batch 10,000, V5 is 8.53x faster than same-job V4 for k=100, but has 34.0%
+higher latency for k=10. All configurations have tie-aware recall 1.0.
+The following direct-distance design, timing and roofline subsections describe
+historical baselines, not the current tiled implementation.
 
 V5 performs exhaustive FP32 squared-L2 search while selecting neighbors inside
 its distance kernel, avoiding the full query-by-database distance matrix.
-The final implementation adds warp-level merging of partial top-k lists.
+The direct-distance baseline adds warp-level merging of partial top-k lists.
 At 10,000 queries, the warp merge reduced end-to-end latency by 2.50% at k=10
 and 17.76% at k=100 compared with the initial serial merge. All ten SIFT1M
 cases achieved tie-aware recall 1.0.
@@ -215,19 +218,21 @@ With SIFT1M already in data/sift/, submit from the repository root on Euler:
 
 ```bash
 module load nvidia/cuda/13.0.0
-sbatch --exclude=euler01,euler04 --mem=4G --export=ALL,V5_SANITIZE=1 slurm/v5_correctness.sbatch
-sbatch --export=ALL,LABEL=v5-warp,RESULTS_DIR=results/v5_warp slurm/v5_bench.sbatch
+sbatch --export=ALL,BATCHES="1 10 100 1000 10000",KS="10 100",REPEAT=5 slurm/v5_tiled_check.sbatch
 ```
 
 Use fresh output directories or retain the matching job logs when repeating
-experiments. Reproduce the serial baseline from a separate checkout at
-revision `83b27a9`, using LABEL=v5-serial and RESULTS_DIR=results/v5_serial.
+experiments. Reproduce the historical serial baseline from a separate checkout
+at revision `83b27a9`, and the historical direct warp-merge baseline from
+`c9e1917`, using their matching scripts and labels.
 The V5 benchmark wrapper pins CUDA 13, forces rebuilding, checks the regular
 Ada GPU model, and retains the team's node exclusions. Compile/test programs
 only run in Slurm compute jobs. After retrieving the two sweeps to a local
-machine, `python3 scripts/v5_compare.py --promote --plot` checks CSV/log
-agreement, identical GPU/compiler provenance, and tie-aware correctness,
-then writes the comparison and publishes the chosen V5 rows idempotently.
+machine, `python3 scripts/v5_compare.py --plot` checks historical serial/direct
+CSV/log agreement and writes that comparison. It cannot promote historical
+rows over the final tiled version. For the current archived final sweep, run
+`python3 scripts/v5_tiled_results.py --promote --plot`; this verifies all 30
+CSV/log records and writes the final comparison and ten official V5 rows.
 
 ### Roofline analysis
 
@@ -291,7 +296,8 @@ Nsight replays kernels and controls profiling clocks. Its instrumented
 search-call times (4.3 seconds for the counter pass and 41.0 seconds for the
 full report) are not normal benchmark latencies. Performance tables use the
 uninstrumented five-run medians. The full `.ncu-rep` file remains on Euler
-and is intentionally git-ignored. Reproduce the profile using:
+and is intentionally git-ignored. Reproduce this historical direct-distance
+profile from a separate checkout at revision `546dd68`, using:
 
 ```bash
 sbatch --job-name=v5-ncu --cpus-per-task=1 --export=ALL,VERSION=v5,BATCH=100,K=10,MAKEFLAGS=-B slurm/ncu.sbatch
@@ -417,6 +423,64 @@ allocation. They establish substantial gains for larger k, but not a universal
 V4 speedup: V5 is 1.4% slower at batch 100/k=10. Same-job direct V5 at batch
 1000 takes 1482.846/1851.639 ms for k=10/100. Thus the tiled version reduces
 latency strongly relative to the earlier direct-distance approach. A final
-five-run sweep including batches 10 and 10000 is still pending. This full-size
+five-run sweep including batches 10 and 10000 had not yet run at this stage
+(the completed sweep follows below). This full-size
 Ada result validates the optimization's measured behavior independently of
 the earlier SFF diagnostic timings; it does not measure the new occupancy.
+
+### Final tiled V5 sweep
+
+Job **138671** completed successfully (`0:0`) in **7 min 7 s**, from source
+`10dc24b`, on the same full-size RTX 4000 Ada UUID as trial 138662. The driver,
+CUDA 13.0 compiler and optimized build flags were logged; binaries were rebuilt
+in the allocation. Tests repeated successfully: 49 V5 cases plus argument
+checks, four shared cases, and 17 focused cases plus argument checks under
+each sanitizer. Memcheck and synccheck reported zero errors; racecheck reported
+zero hazards, errors or warnings. Unchanged V4 also passed its four shared cases.
+
+All **30 configurations** completed: three implementations, five query batch
+sizes, and k=10/100. Each median uses five timed calls, following the shared
+driver's default warm-up; search timing includes allocation, transfers,
+distance computation, top-k and result transfer, but excludes dataset loading.
+Every configuration had tie-aware recall 1.0 with zero farther or invalid/
+duplicate IDs. Conventional recall differs only at tied cutoff distances
+(k=10: 0.9990 at B=100 and 0.9994 at B=1000/10000; k=100: 0.9999 at
+B=1000/10000). No SFF timings appear in this sweep or the final comparison.
+
+| Batch | k | V4 ms | Final V5 ms | V4/V5 latency ratio |
+|---:|---:|---:|---:|---:|
+| 1 | 10 | 37.397 | 35.453 | 1.055x |
+| 10 | 10 | 37.310 | 34.793 | 1.072x |
+| 100 | 10 | 46.875 | 47.509 | 0.987x |
+| 1000 | 10 | 168.058 | 158.560 | 1.060x |
+| 10000 | 10 | 947.968 | 1269.815 | 0.747x |
+| 1 | 100 | 63.414 | 36.465 | 1.739x |
+| 10 | 100 | 64.324 | 36.210 | 1.776x |
+| 100 | 100 | 81.760 | 52.727 | 1.551x |
+| 1000 | 100 | 1816.623 | 213.603 | 8.505x |
+| 10000 | 100 | 15508.775 | 1817.902 | 8.531x |
+
+Ratios above one favor V5. At B=10000, V5 reaches 7,875.2 queries/s for k=10
+and 5,500.8 queries/s for k=100. Relative to the same-job direct-distance V5,
+the corresponding speedups are 11.49x and 10.18x. Direct V5 is still faster
+for B=1 at both k values; V4 is faster for B=100/k=10 and B=10000/k=10.
+The latter case has 34.0% higher V5 latency, rather than a fusion speedup.
+Fusion saves the dense distance matrix but adds on-chip selection work;
+the measured tradeoff depends on k and query batch size. The SFF diagnostic
+guided a successful optimization, but neither its timing nor its occupancy
+is presented as a measurement of this final kernel on full-size Ada.
+All versions ran sequentially in one allocation; other node activity and run
+order can still influence small differences. No confidence interval or
+statistical significance is inferred from five-run medians.
+
+![Final same-job V4, tiled V5 and direct V5 comparison](../results/plots/v5_tiled_final.png)
+
+The original output is preserved on Euler under `results/v5_tiled_trial/138671/`.
+The supplied job log, Slurm accounting and exact CSV are archived in
+`results/v5_warp_tiled/138671/`, alongside reproducible validation and latency
+ratio tables. `scripts/v5_tiled_results.py` checks the CSV against all logged
+five-run results and recall checks before publishing. Shared `results/benchmark.csv`
+now contains exactly ten current `v5` rows; prior V5 rows are preserved in
+`results/v5_warp_tiled/legacy_shared_v5.csv`. Other versions' rows are unchanged.
+The current implementation, correctness checks and final benchmark stage are
+complete; merging into the team's main branch remains a separate review step.
