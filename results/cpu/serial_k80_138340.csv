@@ -1,0 +1,2 @@
+version,batch,k,latency_ms,throughput_qps,recall_at_k
+v1,10000,80,609020.987,16.4,0.9999
