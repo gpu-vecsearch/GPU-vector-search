@@ -1,4 +1,4 @@
-.PHONY: v1 v2 v3 v4 v5 v6 v6q clean test-v3 test-v4 test-v6 test-v6q data micro tc cublas
+.PHONY: v1 v2 v3 v4 v5 v6 v6q clean test-v3 test-v4 test-v6 test-v6q data micro tc h2d cublas
 
 # ---------------------------------------------------------------------------
 # Toolchain
@@ -101,6 +101,7 @@ test-v6q: $(BUILD)/test_v6q
 # Roofline ceilings you can actually reach, and the cuBLAS GEMM baseline.
 micro: $(BUILD)/bandwidth $(BUILD)/fma $(BUILD)/tc_check
 tc: $(BUILD)/tc_check
+h2d: $(BUILD)/h2d_check
 cublas: $(BUILD)/cublas_gemm
 
 $(BUILD)/bandwidth: micro/bandwidth.cu include/csv_append.h include/cuda_check.cuh | $(BUILD)
@@ -112,6 +113,10 @@ $(BUILD)/fma: micro/fma.cu include/csv_append.h include/cuda_check.cuh | $(BUILD
 # Tensor Core availability check + FP16 WMMA throughput ceiling (v6's compute roof).
 $(BUILD)/tc_check: micro/tc_check.cu include/csv_append.h include/cuda_check.cuh | $(BUILD)
 	$(NVCC) $(NVCCFLAGS) $(CUDA_ARCH) $(CPPFLAGS) -o $@ micro/tc_check.cu
+
+# Pageable host-to-device copy speed after large device frees (v6 warm-call slowdown).
+$(BUILD)/h2d_check: micro/h2d_check.cu include/cuda_check.cuh | $(BUILD)
+	$(NVCC) $(NVCCFLAGS) $(CUDA_ARCH) $(CPPFLAGS) -o $@ micro/h2d_check.cu
 
 $(BUILD)/cublas_gemm: baselines/cublas_gemm.cu include/csv_append.h include/cuda_check.cuh | $(BUILD)
 	$(NVCC) $(NVCCFLAGS) $(CUDA_ARCH) $(CPPFLAGS) -o $@ baselines/cublas_gemm.cu -lcublas
