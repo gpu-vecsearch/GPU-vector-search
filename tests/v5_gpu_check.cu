@@ -39,7 +39,14 @@ int main(int argc, char** argv) {
     }
     std::putchar('\n');
     std::fflush(stdout);
-    if (std::strcmp(properties.name, argv[1]) != 0) {
+    // Diagnostic profiling may accept either Ada model, while ordinary
+    // benchmark callers continue to require one exact model name.
+    const bool either_ada = std::strcmp(argv[1], "either-ada") == 0;
+    const bool matches = either_ada
+        ? (std::strcmp(properties.name, "NVIDIA RTX 4000 Ada Generation") == 0 ||
+           std::strcmp(properties.name, "NVIDIA RTX 4000 SFF Ada Generation") == 0)
+        : std::strcmp(properties.name, argv[1]) == 0;
+    if (!matches) {
         std::fprintf(stderr, "WRONG GPU: CUDA reports '%s'; require '%s'. No V5 tests or benchmarks were run.\n",
                      properties.name, argv[1]);
         return 3;

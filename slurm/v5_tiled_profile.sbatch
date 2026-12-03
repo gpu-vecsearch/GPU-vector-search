@@ -28,7 +28,7 @@ make -B build/v5_gpu_check
 # Timing and bandwidth from different models must not be combined.
 PROFILE_GPU="${PROFILE_GPU:-NVIDIA RTX 4000 Ada Generation}"
 case "$PROFILE_GPU" in
-    "NVIDIA RTX 4000 Ada Generation"|"NVIDIA RTX 4000 SFF Ada Generation") ;;
+    "NVIDIA RTX 4000 Ada Generation"|"NVIDIA RTX 4000 SFF Ada Generation"|either-ada) ;;
     *) echo "Unsupported PROFILE_GPU: $PROFILE_GPU" >&2; exit 1 ;;
 esac
 echo "Diagnostic profiling model=$PROFILE_GPU (not benchmark results)"
