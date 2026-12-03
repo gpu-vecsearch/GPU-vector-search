@@ -297,7 +297,7 @@ and is intentionally git-ignored. Reproduce the profile using:
 sbatch --job-name=v5-ncu --cpus-per-task=1 --export=ALL,VERSION=v5,BATCH=100,K=10,MAKEFLAGS=-B slurm/ncu.sbatch
 ```
 
-### V4-derived tiled fusion candidate (validation pending)
+### V4-derived tiled fusion candidate (first trial validated)
 
 The intended V4-to-V5 progression must preserve reuse across queries. The
 direct-distance baseline above did not include that reuse. The new candidate
@@ -326,5 +326,31 @@ benchmark binaries and labels prevent mixing its measurements with the tiled
 candidate. New test cases cover all query-tile/k-bucket specializations and
 the 128+1 query tail. `slurm/v5_tiled_check.sbatch` first runs strict tests,
 then focused memcheck/racecheck/synccheck suites, then a short same-job
-comparison of unchanged V4, tiled V5 and direct V5. No speedup or final
-correctness claim is made until that job's output is reviewed.
+comparison of unchanged V4, tiled V5 and direct V5.
+
+Job 138523 at source revision `3d28bbf` compiled with CUDA 13.0 and ran on
+the full-size RTX 4000 Ada, UUID `GPU-aa74fa1f-f0dd-1da5-1868-2960590c9d8f`.
+All 39 generated-data cases plus argument checks and four shared cases passed.
+The 14-case focused suite plus argument checks passed memcheck (zero errors),
+racecheck (zero errors/warnings), and synccheck (zero errors). All 18 SIFT1M
+measurements had tie-aware recall 1.0 with no farther or invalid/duplicate IDs.
+The supplied log and extracted measurements are archived in
+`results/v5_tiled_trial/138523/`; these are preliminary three-run medians.
+
+| Batch | k | V4 ms | Tiled V5 ms | Direct V5 ms |
+|---:|---:|---:|---:|---:|
+| 1 | 10 | 37.692 | 37.530 | 32.433 |
+| 100 | 10 | 47.890 | 67.638 | 178.211 |
+| 1000 | 10 | 167.908 | 334.456 | 1483.802 |
+| 1 | 100 | 62.687 | 38.462 | 33.514 |
+| 100 | 100 | 82.773 | 112.708 | 212.934 |
+| 1000 | 100 | 1822.548 | 778.604 | 1839.286 |
+
+At batch 1000, tiled V5 is 4.44x faster than direct V5 at k=10, but takes
+1.99x V4's latency. At k=100 it is 2.34x faster than V4. Fusion therefore
+does not yet give a consistent improvement over V4. Shared-memory selection
+and synchronization are candidates for profiling, not established bottlenecks.
+The batch-1/k=10 tiled run ranged from 35.276 to 116.452 ms, so its near-tie
+with V4 is not strong evidence of a performance difference. These comparisons
+use binaries freshly built and run in the same allocation; they do not assume
+the physical GPU matches earlier archived direct-baseline jobs.
