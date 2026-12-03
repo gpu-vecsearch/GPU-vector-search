@@ -24,7 +24,15 @@ module load nvidia/cuda/13.0.0
 echo "job=$SLURM_JOB_ID host=$(hostname) commit=$(git rev-parse HEAD)"
 echo "CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-unset}"
 make -B build/v5_gpu_check
-./build/v5_gpu_check "NVIDIA RTX 4000 Ada Generation"
+# Optional SFF diagnostics never change the full-Ada benchmark requirement.
+# Timing and bandwidth from different models must not be combined.
+PROFILE_GPU="${PROFILE_GPU:-NVIDIA RTX 4000 Ada Generation}"
+case "$PROFILE_GPU" in
+    "NVIDIA RTX 4000 Ada Generation"|"NVIDIA RTX 4000 SFF Ada Generation") ;;
+    *) echo "Unsupported PROFILE_GPU: $PROFILE_GPU" >&2; exit 1 ;;
+esac
+echo "Diagnostic profiling model=$PROFILE_GPU (not benchmark results)"
+./build/v5_gpu_check "$PROFILE_GPU"
 git status --short --untracked-files=no
 nvcc --version
 command -v ncu
