@@ -6,7 +6,7 @@
 // V4 is unchanged. V5 replaces its global distance stores with shared-memory
 // top-k selection across multiple database tiles, then uses the existing merge.
 // Shared-selection version passed job 138523. Warp-register selection below
-// is a new optimization candidate; it needs fresh GPU validation.
+// passed full-Ada correctness and sanitizer checks in job 138662.
 
 __global__ void v5_norms_kernel(const float* matrix, float* norms,
                                 std::size_t rows, std::size_t dimension) {

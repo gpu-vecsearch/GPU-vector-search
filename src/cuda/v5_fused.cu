@@ -1,7 +1,7 @@
 #include "search.h"
 
 // V5 now defaults to V4-derived tiled GEMM with fused shared-memory selection.
-// Warp-register selection needs Euler validation. -DV5_DIRECT_DISTANCE preserves
+// Warp-register selection passed full-Ada job 138662. -DV5_DIRECT_DISTANCE preserves
 // the earlier direct-distance baseline (validated in jobs 137056/137059).
 // V5 conventions (the shared header does not yet specify these):
 // - Host pointers, row-major vectors, sorted query-major outputs.

@@ -375,9 +375,8 @@ For BM=64/k=10, dynamic selection storage falls from 66,560 to 38,480 bytes.
 The 21 new-tile sort stages and seven merge stages use lane shuffles and local
 register exchanges instead of full-block barriers. A block barrier still
 publishes the retained lists before the next GEMM tile. Compile-time stages
-avoid dynamic register-array indexing. This is an unvalidated optimization
-candidate, labeled `v5-warp-tiled` in the next same-job trial; no GPU performance
-or correctness result is claimed for it yet.
+avoid dynamic register-array indexing. This version is labeled `v5-warp-tiled`
+and was validated in the same-job trial below.
 A CPU model of the shuffle/register comparator mapping passed 3,072 streaming
 updates spanning every k from 1 through 256, with ties and partial 64-entry
 tiles, against full sorting. This checks the network logic, not CUDA execution
@@ -393,3 +392,31 @@ sanitizer, or CUDA-runtime failure remains a job failure. Test-driver timings
 on SFF are not included in performance comparisons; passing there does not
 replace final correctness/performance confirmation on the target full-size card.
 The dedicated `v5_bench.sbatch` continues to require full-size Ada throughout.
+
+Full-size Ada job **138662**, source `eb0cc7e`, completed with exit 0 in 90 s
+using CUDA 13.0. CUDA confirmed UUID
+`GPU-a5eb5ef0-7c50-1520-d1f6-14bb761578c3`. All 49 generated-data cases,
+argument checks and four shared cases passed. Each of memcheck, racecheck and
+synccheck passed its 17-case focused suite plus argument checks, with zero
+errors and zero racecheck warnings. All 18 SIFT1M runs had tie-aware recall
+1.0 and no farther or invalid/duplicate IDs. The original Euler log remains
+under `results/v5_tiled_trial/138662/`; its supplied contents and extracted
+CSV records are archived separately under `results/v5_warp_tiled/138662/`.
+
+| Batch | k | Same-job V4 ms | Warp-tiled V5 ms | V4/V5 latency ratio |
+|---:|---:|---:|---:|---:|
+| 1 | 10 | 36.735 | 34.823 | 1.055x |
+| 100 | 10 | 46.406 | 47.063 | 0.986x |
+| 1000 | 10 | 167.702 | 157.401 | 1.065x |
+| 1 | 100 | 62.988 | 35.878 | 1.756x |
+| 100 | 100 | 81.242 | 52.082 | 1.560x |
+| 1000 | 100 | 1818.491 | 210.988 | 8.619x |
+
+These are preliminary three-run medians from freshly built binaries in one
+allocation. They establish substantial gains for larger k, but not a universal
+V4 speedup: V5 is 1.4% slower at batch 100/k=10. Same-job direct V5 at batch
+1000 takes 1482.846/1851.639 ms for k=10/100. Thus the tiled version reduces
+latency strongly relative to the earlier direct-distance approach. A final
+five-run sweep including batches 10 and 10000 is still pending. This full-size
+Ada result validates the optimization's measured behavior independently of
+the earlier SFF diagnostic timings; it does not measure the new occupancy.
