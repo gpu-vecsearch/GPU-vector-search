@@ -1,0 +1,4 @@
+JobID             State ExitCode    Elapsed 
+------------ ---------- -------- ---------- 
+138671        COMPLETED      0:0   00:07:07 
+138671.batch  COMPLETED      0:0   00:07:07 

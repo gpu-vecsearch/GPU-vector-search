@@ -1,0 +1,380 @@
+job=138929 host=euler03.engr.wisc.edu commit=f475e73cc5111c9cf22b82582f30086d1e014141
+mkdir -p build
+nvcc -O3 -std=c++17 -lineinfo -gencode arch=compute_80,code=sm_80 -gencode arch=compute_86,code=sm_86 -gencode arch=compute_89,code=[sm_89,compute_89] -o build/v5_gpu_check tests/v5_gpu_check.cu
+nvcc -O3 -std=c++17 -lineinfo -gencode arch=compute_80,code=sm_80 -gencode arch=compute_86,code=sm_86 -gencode arch=compute_89,code=[sm_89,compute_89] -o build/v5_gpu_pick tests/v5_gpu_pick.cu
+allocated CUDA devices=2
+  device 0: NVIDIA RTX 4000 Ada Generation pci=0000:01:00.0 GPU-846b6ecb-d65f-810d-a56a-c0fea21ed443
+  device 1: NVIDIA RTX 4000 SFF Ada Generation pci=0000:81:00.0 GPU-f177b119-3f6a-c6ce-b62c-aff632543935
+Selected allocated GPU GPU-846b6ecb-d65f-810d-a56a-c0fea21ed443
+CUDA-visible device count=1
+CUDA device=0 name=NVIDIA RTX 4000 Ada Generation compute_cap=8.9 memory_bytes=20989804544 pci_bus_id=0000:01:00.0
+CUDA device UUID=GPU-846b6ecb-d65f-810d-a56a-c0fea21ed443
+GPU check ok: CUDA confirms the required model
+name, uuid, driver_version, memory.total [MiB]
+NVIDIA RTX 4000 Ada Generation, GPU-846b6ecb-d65f-810d-a56a-c0fea21ed443, 580.159.04, 20475 MiB
+Cuda compilation tools, release 13.0, V13.0.48
+Build cuda_13.0.r13.0/compiler.36260728_0
+SIFT1M already present and verified in /srv/home/dsharma45/GPU-vector-search/data/sift
+=== correctness: default run-time chunk length ===
+mkdir -p build
+nvcc -O3 -std=c++17 -lineinfo -gencode arch=compute_80,code=sm_80 -gencode arch=compute_86,code=sm_86 -gencode arch=compute_89,code=[sm_89,compute_89] -Iinclude -o build/test_v5 \
+	tests/v5_correctness.cpp src/cuda/v5_fused.cu
+nvcc -O3 -std=c++17 -lineinfo -gencode arch=compute_80,code=sm_80 -gencode arch=compute_86,code=sm_86 -gencode arch=compute_89,code=[sm_89,compute_89] -Iinclude -o build/test_v5_shared \
+	tests/test_search.cpp src/cuda/v5_fused.cu
+./build/test_v5
+PASS: no-op and invalid argument handling
+PASS: N=1 B=1 d=1 k=1
+PASS: N=7 B=3 d=1 k=1
+PASS: N=7 B=3 d=1 k=7
+PASS: N=7 B=3 d=31 k=1
+PASS: N=7 B=3 d=31 k=7
+PASS: N=7 B=3 d=32 k=1
+PASS: N=7 B=3 d=32 k=7
+PASS: N=7 B=3 d=33 k=1
+PASS: N=7 B=3 d=33 k=7
+PASS: N=7 B=3 d=128 k=1
+PASS: N=7 B=3 d=128 k=7
+PASS: N=7 B=3 d=129 k=1
+PASS: N=7 B=3 d=129 k=7
+PASS: N=1024 B=2 d=128 k=10
+PASS: N=1025 B=3 d=128 k=64
+PASS: N=2051 B=33 d=33 k=10
+PASS: N=2051 B=3 d=128 k=64 all ties
+PASS: N=64 B=2 d=128 k=64
+PASS: N=4097 B=5 d=128 k=100
+PASS: N=1025 B=2 d=33 k=256
+PASS: N=256 B=2 d=128 k=256
+PASS: N=50 B=2 d=16 k=64
+PASS: N=1 B=1 d=1 k=256
+PASS: N=131072 B=2 d=7 k=100
+PASS: N=131073 B=2 d=7 k=100
+PASS: N=4194305 B=1 d=1 k=10 all ties
+PASS: N=129 B=1 d=33 k=10
+PASS: N=129 B=9 d=33 k=10
+PASS: N=129 B=17 d=33 k=10
+PASS: N=129 B=65 d=33 k=10
+PASS: N=129 B=1 d=33 k=100
+PASS: N=129 B=9 d=33 k=100
+PASS: N=129 B=17 d=33 k=100
+PASS: N=129 B=65 d=33 k=100
+PASS: N=129 B=1 d=33 k=256
+PASS: N=129 B=9 d=33 k=256
+PASS: N=129 B=17 d=33 k=256
+PASS: N=129 B=65 d=33 k=256
+PASS: N=2051 B=129 d=33 k=10
+PASS: N=129 B=2049 d=33 k=10
+PASS: N=129 B=2049 d=33 k=100
+PASS: N=257 B=9 d=33 k=16
+PASS: N=257 B=9 d=33 k=17
+PASS: N=257 B=9 d=33 k=32
+PASS: N=257 B=9 d=33 k=33
+PASS: N=257 B=9 d=33 k=63
+PASS: N=257 B=9 d=33 k=65
+PASS: N=257 B=9 d=33 k=127
+PASS: N=257 B=9 d=33 k=128
+PASS: N=257 B=9 d=33 k=129
+PASS: N=257 B=9 d=33 k=255
+PASS: all V5 correctness cases
+./build/test_v5_shared 10000 8 128 10
+PASS N=1000 B=3 d=7 k=37  search 172.06 ms  idx mismatches 0  dist mismatches 0
+PASS N=4097 B=5 d=128 k=100  search 0.76 ms  idx mismatches 0  dist mismatches 0
+PASS N=50 B=2 d=16 k=64  search 0.30 ms  idx mismatches 0  dist mismatches 0
+PASS N=10000 B=8 d=128 k=10  search 0.80 ms  idx mismatches 0  dist mismatches 0
+ALL PASS
+=== correctness: V5_CHUNK_VECTORS=4096 ===
+PASS: no-op and invalid argument handling
+PASS: N=1 B=1 d=1 k=1
+PASS: N=7 B=3 d=1 k=1
+PASS: N=7 B=3 d=1 k=7
+PASS: N=7 B=3 d=31 k=1
+PASS: N=7 B=3 d=31 k=7
+PASS: N=7 B=3 d=32 k=1
+PASS: N=7 B=3 d=32 k=7
+PASS: N=7 B=3 d=33 k=1
+PASS: N=7 B=3 d=33 k=7
+PASS: N=7 B=3 d=128 k=1
+PASS: N=7 B=3 d=128 k=7
+PASS: N=7 B=3 d=129 k=1
+PASS: N=7 B=3 d=129 k=7
+PASS: N=1024 B=2 d=128 k=10
+PASS: N=1025 B=3 d=128 k=64
+PASS: N=2051 B=33 d=33 k=10
+PASS: N=2051 B=3 d=128 k=64 all ties
+PASS: N=64 B=2 d=128 k=64
+PASS: N=4097 B=5 d=128 k=100
+PASS: N=1025 B=2 d=33 k=256
+PASS: N=256 B=2 d=128 k=256
+PASS: N=50 B=2 d=16 k=64
+PASS: N=1 B=1 d=1 k=256
+PASS: N=131072 B=2 d=7 k=100
+PASS: N=131073 B=2 d=7 k=100
+PASS: N=4194305 B=1 d=1 k=10 all ties
+PASS: N=129 B=1 d=33 k=10
+PASS: N=129 B=9 d=33 k=10
+PASS: N=129 B=17 d=33 k=10
+PASS: N=129 B=65 d=33 k=10
+PASS: N=129 B=1 d=33 k=100
+PASS: N=129 B=9 d=33 k=100
+PASS: N=129 B=17 d=33 k=100
+PASS: N=129 B=65 d=33 k=100
+PASS: N=129 B=1 d=33 k=256
+PASS: N=129 B=9 d=33 k=256
+PASS: N=129 B=17 d=33 k=256
+PASS: N=129 B=65 d=33 k=256
+PASS: N=2051 B=129 d=33 k=10
+PASS: N=129 B=2049 d=33 k=10
+PASS: N=129 B=2049 d=33 k=100
+PASS: N=257 B=9 d=33 k=16
+PASS: N=257 B=9 d=33 k=17
+PASS: N=257 B=9 d=33 k=32
+PASS: N=257 B=9 d=33 k=33
+PASS: N=257 B=9 d=33 k=63
+PASS: N=257 B=9 d=33 k=65
+PASS: N=257 B=9 d=33 k=127
+PASS: N=257 B=9 d=33 k=128
+PASS: N=257 B=9 d=33 k=129
+PASS: N=257 B=9 d=33 k=255
+PASS: all V5 correctness cases
+=== correctness: V5_CHUNK_VECTORS=64 ===
+PASS: no-op and invalid argument handling
+PASS: N=1 B=1 d=1 k=1
+PASS: N=7 B=3 d=1 k=1
+PASS: N=7 B=3 d=1 k=7
+PASS: N=7 B=3 d=31 k=1
+PASS: N=7 B=3 d=31 k=7
+PASS: N=7 B=3 d=32 k=1
+PASS: N=7 B=3 d=32 k=7
+PASS: N=7 B=3 d=33 k=1
+PASS: N=7 B=3 d=33 k=7
+PASS: N=7 B=3 d=128 k=1
+PASS: N=7 B=3 d=128 k=7
+PASS: N=7 B=3 d=129 k=1
+PASS: N=7 B=3 d=129 k=7
+PASS: N=1024 B=2 d=128 k=10
+PASS: N=1025 B=3 d=128 k=64
+PASS: N=2051 B=33 d=33 k=10
+PASS: N=2051 B=3 d=128 k=64 all ties
+PASS: N=64 B=2 d=128 k=64
+PASS: N=4097 B=5 d=128 k=100
+PASS: N=1025 B=2 d=33 k=256
+PASS: N=256 B=2 d=128 k=256
+PASS: N=50 B=2 d=16 k=64
+PASS: N=1 B=1 d=1 k=256
+PASS: N=131072 B=2 d=7 k=100
+PASS: N=131073 B=2 d=7 k=100
+PASS: N=4194305 B=1 d=1 k=10 all ties
+PASS: N=129 B=1 d=33 k=10
+PASS: N=129 B=9 d=33 k=10
+PASS: N=129 B=17 d=33 k=10
+PASS: N=129 B=65 d=33 k=10
+PASS: N=129 B=1 d=33 k=100
+PASS: N=129 B=9 d=33 k=100
+PASS: N=129 B=17 d=33 k=100
+PASS: N=129 B=65 d=33 k=100
+PASS: N=129 B=1 d=33 k=256
+PASS: N=129 B=9 d=33 k=256
+PASS: N=129 B=17 d=33 k=256
+PASS: N=129 B=65 d=33 k=256
+PASS: N=2051 B=129 d=33 k=10
+PASS: N=129 B=2049 d=33 k=10
+PASS: N=129 B=2049 d=33 k=100
+PASS: N=257 B=9 d=33 k=16
+PASS: N=257 B=9 d=33 k=17
+PASS: N=257 B=9 d=33 k=32
+PASS: N=257 B=9 d=33 k=33
+PASS: N=257 B=9 d=33 k=63
+PASS: N=257 B=9 d=33 k=65
+PASS: N=257 B=9 d=33 k=127
+PASS: N=257 B=9 d=33 k=128
+PASS: N=257 B=9 d=33 k=129
+PASS: N=257 B=9 d=33 k=255
+PASS: all V5 correctness cases
+=== correctness: -DV5_MIN_BLOCKS=2 ===
+mkdir -p build
+nvcc -O3 -std=c++17 -lineinfo -DV5_MIN_BLOCKS=2 -gencode arch=compute_80,code=sm_80 -gencode arch=compute_86,code=sm_86 -gencode arch=compute_89,code=[sm_89,compute_89] -Iinclude -o build/test_v5 \
+	tests/v5_correctness.cpp src/cuda/v5_fused.cu
+PASS: no-op and invalid argument handling
+PASS: N=1 B=1 d=1 k=1
+PASS: N=7 B=3 d=1 k=1
+PASS: N=7 B=3 d=1 k=7
+PASS: N=7 B=3 d=31 k=1
+PASS: N=7 B=3 d=31 k=7
+PASS: N=7 B=3 d=32 k=1
+PASS: N=7 B=3 d=32 k=7
+PASS: N=7 B=3 d=33 k=1
+PASS: N=7 B=3 d=33 k=7
+PASS: N=7 B=3 d=128 k=1
+PASS: N=7 B=3 d=128 k=7
+PASS: N=7 B=3 d=129 k=1
+PASS: N=7 B=3 d=129 k=7
+PASS: N=1024 B=2 d=128 k=10
+PASS: N=1025 B=3 d=128 k=64
+PASS: N=2051 B=33 d=33 k=10
+PASS: N=2051 B=3 d=128 k=64 all ties
+PASS: N=64 B=2 d=128 k=64
+PASS: N=4097 B=5 d=128 k=100
+PASS: N=1025 B=2 d=33 k=256
+PASS: N=256 B=2 d=128 k=256
+PASS: N=50 B=2 d=16 k=64
+PASS: N=1 B=1 d=1 k=256
+PASS: N=131072 B=2 d=7 k=100
+PASS: N=131073 B=2 d=7 k=100
+PASS: N=4194305 B=1 d=1 k=10 all ties
+PASS: N=129 B=1 d=33 k=10
+PASS: N=129 B=9 d=33 k=10
+PASS: N=129 B=17 d=33 k=10
+PASS: N=129 B=65 d=33 k=10
+PASS: N=129 B=1 d=33 k=100
+PASS: N=129 B=9 d=33 k=100
+PASS: N=129 B=17 d=33 k=100
+PASS: N=129 B=65 d=33 k=100
+PASS: N=129 B=1 d=33 k=256
+PASS: N=129 B=9 d=33 k=256
+PASS: N=129 B=17 d=33 k=256
+PASS: N=129 B=65 d=33 k=256
+PASS: N=2051 B=129 d=33 k=10
+PASS: N=129 B=2049 d=33 k=10
+PASS: N=129 B=2049 d=33 k=100
+PASS: N=257 B=9 d=33 k=16
+PASS: N=257 B=9 d=33 k=17
+PASS: N=257 B=9 d=33 k=32
+PASS: N=257 B=9 d=33 k=33
+PASS: N=257 B=9 d=33 k=63
+PASS: N=257 B=9 d=33 k=65
+PASS: N=257 B=9 d=33 k=127
+PASS: N=257 B=9 d=33 k=128
+PASS: N=257 B=9 d=33 k=129
+PASS: N=257 B=9 d=33 k=255
+PASS: all V5 correctness cases
+PASS: correctness under all tuning configurations
+=== build benchmark binaries ===
+mkdir -p build
+nvcc -O3 -std=c++17 -lineinfo -gencode arch=compute_80,code=sm_80 -gencode arch=compute_86,code=sm_86 -gencode arch=compute_89,code=[sm_89,compute_89] -Iinclude -DBENCH_VERSION='"v4"' -o build/bench_v4 \
+	bench/bench.cpp src/common/fvecs.cpp src/common/recall.cpp src/common/timer.cpp src/cuda/v4_tiled.cu src/cuda/topk.cu
+mkdir -p build
+nvcc -O3 -std=c++17 -lineinfo -DV5_MIN_BLOCKS=2 -gencode arch=compute_80,code=sm_80 -gencode arch=compute_86,code=sm_86 -gencode arch=compute_89,code=[sm_89,compute_89] -Iinclude -DBENCH_VERSION='"v5"' -o build/bench_v5 \
+	bench/bench.cpp src/common/fvecs.cpp src/common/recall.cpp src/common/timer.cpp src/cuda/v5_fused.cu
+mkdir -p build
+nvcc -O3 -std=c++17 -lineinfo -gencode arch=compute_80,code=sm_80 -gencode arch=compute_86,code=sm_86 -gencode arch=compute_89,code=[sm_89,compute_89] -Iinclude -DBENCH_VERSION='"v5"' -o build/bench_v5 \
+	bench/bench.cpp src/common/fvecs.cpp src/common/recall.cpp src/common/timer.cpp src/cuda/v5_fused.cu
+[v4-reference] N=1000000 d=128 batch=1000 k=10  (loaded in 180 ms)
+  latency ms: median 170.418  min 168.293  max 171.710  (3 runs)
+  throughput: 5867.9 queries/s   recall@10: 0.9994
+  tie-aware recall@10: 1.0000  (misses 6: 6 tied with k-th true distance, 0 farther, 0 invalid/duplicate ids)
+  appended to results/v5_tune/138929/benchmark.csv
+[v5-auto] N=1000000 d=128 batch=1000 k=10  (loaded in 177 ms)
+  latency ms: median 123.763  min 123.683  max 123.882  (3 runs)
+  throughput: 8080.0 queries/s   recall@10: 0.9994
+  tie-aware recall@10: 1.0000  (misses 6: 6 tied with k-th true distance, 0 farther, 0 invalid/duplicate ids)
+  appended to results/v5_tune/138929/benchmark.csv
+[v5-auto-mb2] N=1000000 d=128 batch=1000 k=10  (loaded in 178 ms)
+  latency ms: median 97.363  min 97.272  max 97.454  (3 runs)
+  throughput: 10270.9 queries/s   recall@10: 0.9994
+  tie-aware recall@10: 1.0000  (misses 6: 6 tied with k-th true distance, 0 farther, 0 invalid/duplicate ids)
+  appended to results/v5_tune/138929/benchmark.csv
+[v5-chunk4096] N=1000000 d=128 batch=1000 k=10  (loaded in 178 ms)
+  latency ms: median 150.475  min 150.098  max 150.478  (3 runs)
+  throughput: 6645.6 queries/s   recall@10: 0.9994
+  tie-aware recall@10: 1.0000  (misses 6: 6 tied with k-th true distance, 0 farther, 0 invalid/duplicate ids)
+  appended to results/v5_tune/138929/benchmark.csv
+[v5-chunk16384] N=1000000 d=128 batch=1000 k=10  (loaded in 174 ms)
+  latency ms: median 136.238  min 136.132  max 136.412  (3 runs)
+  throughput: 7340.1 queries/s   recall@10: 0.9994
+  tie-aware recall@10: 1.0000  (misses 6: 6 tied with k-th true distance, 0 farther, 0 invalid/duplicate ids)
+  appended to results/v5_tune/138929/benchmark.csv
+[v5-chunk65536] N=1000000 d=128 batch=1000 k=10  (loaded in 174 ms)
+  latency ms: median 127.724  min 127.685  max 127.726  (3 runs)
+  throughput: 7829.4 queries/s   recall@10: 0.9994
+  tie-aware recall@10: 1.0000  (misses 6: 6 tied with k-th true distance, 0 farther, 0 invalid/duplicate ids)
+  appended to results/v5_tune/138929/benchmark.csv
+[v4-reference] N=1000000 d=128 batch=10000 k=10  (loaded in 179 ms)
+  latency ms: median 959.007  min 956.174  max 962.005  (3 runs)
+  throughput: 10427.5 queries/s   recall@10: 0.9994
+  tie-aware recall@10: 1.0000  (misses 56: 56 tied with k-th true distance, 0 farther, 0 invalid/duplicate ids)
+  appended to results/v5_tune/138929/benchmark.csv
+[v5-auto] N=1000000 d=128 batch=10000 k=10  (loaded in 179 ms)
+  latency ms: median 894.595  min 893.985  max 895.214  (3 runs)
+  throughput: 11178.2 queries/s   recall@10: 0.9994
+  tie-aware recall@10: 1.0000  (misses 56: 56 tied with k-th true distance, 0 farther, 0 invalid/duplicate ids)
+  appended to results/v5_tune/138929/benchmark.csv
+[v5-auto-mb2] N=1000000 d=128 batch=10000 k=10  (loaded in 178 ms)
+  latency ms: median 651.470  min 651.466  max 652.042  (3 runs)
+  throughput: 15349.9 queries/s   recall@10: 0.9994
+  tie-aware recall@10: 1.0000  (misses 56: 56 tied with k-th true distance, 0 farther, 0 invalid/duplicate ids)
+  appended to results/v5_tune/138929/benchmark.csv
+[v5-chunk4096] N=1000000 d=128 batch=10000 k=10  (loaded in 179 ms)
+  latency ms: median 1195.055  min 1194.802  max 1195.481  (3 runs)
+  throughput: 8367.8 queries/s   recall@10: 0.9994
+  tie-aware recall@10: 1.0000  (misses 56: 56 tied with k-th true distance, 0 farther, 0 invalid/duplicate ids)
+  appended to results/v5_tune/138929/benchmark.csv
+[v5-chunk16384] N=1000000 d=128 batch=10000 k=10  (loaded in 178 ms)
+  latency ms: median 1045.473  min 1045.092  max 1045.816  (3 runs)
+  throughput: 9565.1 queries/s   recall@10: 0.9994
+  tie-aware recall@10: 1.0000  (misses 56: 56 tied with k-th true distance, 0 farther, 0 invalid/duplicate ids)
+  appended to results/v5_tune/138929/benchmark.csv
+[v5-chunk65536] N=1000000 d=128 batch=10000 k=10  (loaded in 179 ms)
+  latency ms: median 975.970  min 975.304  max 978.166  (3 runs)
+  throughput: 10246.2 queries/s   recall@10: 0.9994
+  tie-aware recall@10: 1.0000  (misses 56: 56 tied with k-th true distance, 0 farther, 0 invalid/duplicate ids)
+  appended to results/v5_tune/138929/benchmark.csv
+[v4-reference] N=1000000 d=128 batch=1000 k=100  (loaded in 175 ms)
+  latency ms: median 1823.038  min 1820.179  max 1835.069  (3 runs)
+  throughput: 548.5 queries/s   recall@100: 0.9999
+  tie-aware recall@100: 1.0000  (misses 12: 12 tied with k-th true distance, 0 farther, 0 invalid/duplicate ids)
+  appended to results/v5_tune/138929/benchmark.csv
+[v5-auto] N=1000000 d=128 batch=1000 k=100  (loaded in 175 ms)
+  latency ms: median 143.736  min 143.731  max 143.806  (3 runs)
+  throughput: 6957.2 queries/s   recall@100: 0.9999
+  tie-aware recall@100: 1.0000  (misses 12: 12 tied with k-th true distance, 0 farther, 0 invalid/duplicate ids)
+  appended to results/v5_tune/138929/benchmark.csv
+[v5-auto-mb2] N=1000000 d=128 batch=1000 k=100  (loaded in 175 ms)
+  latency ms: median 143.880  min 143.570  max 143.996  (3 runs)
+  throughput: 6950.2 queries/s   recall@100: 0.9999
+  tie-aware recall@100: 1.0000  (misses 12: 12 tied with k-th true distance, 0 farther, 0 invalid/duplicate ids)
+  appended to results/v5_tune/138929/benchmark.csv
+[v5-chunk4096] N=1000000 d=128 batch=1000 k=100  (loaded in 174 ms)
+  latency ms: median 206.858  min 206.802  max 206.968  (3 runs)
+  throughput: 4834.2 queries/s   recall@100: 0.9999
+  tie-aware recall@100: 1.0000  (misses 12: 12 tied with k-th true distance, 0 farther, 0 invalid/duplicate ids)
+  appended to results/v5_tune/138929/benchmark.csv
+[v5-chunk16384] N=1000000 d=128 batch=1000 k=100  (loaded in 175 ms)
+  latency ms: median 182.815  min 182.799  max 182.954  (3 runs)
+  throughput: 5470.0 queries/s   recall@100: 0.9999
+  tie-aware recall@100: 1.0000  (misses 12: 12 tied with k-th true distance, 0 farther, 0 invalid/duplicate ids)
+  appended to results/v5_tune/138929/benchmark.csv
+[v5-chunk65536] N=1000000 d=128 batch=1000 k=100  (loaded in 175 ms)
+  latency ms: median 158.449  min 158.410  max 158.998  (3 runs)
+  throughput: 6311.2 queries/s   recall@100: 0.9999
+  tie-aware recall@100: 1.0000  (misses 12: 12 tied with k-th true distance, 0 farther, 0 invalid/duplicate ids)
+  appended to results/v5_tune/138929/benchmark.csv
+[v4-reference] N=1000000 d=128 batch=10000 k=100  (loaded in 180 ms)
+  latency ms: median 15436.442  min 15403.698  max 15479.274  (3 runs)
+  throughput: 647.8 queries/s   recall@100: 0.9999
+  tie-aware recall@100: 1.0000  (misses 111: 111 tied with k-th true distance, 0 farther, 0 invalid/duplicate ids)
+  appended to results/v5_tune/138929/benchmark.csv
+[v5-auto] N=1000000 d=128 batch=10000 k=100  (loaded in 179 ms)
+  latency ms: median 1036.086  min 1035.697  max 1037.194  (3 runs)
+  throughput: 9651.7 queries/s   recall@100: 0.9999
+  tie-aware recall@100: 1.0000  (misses 111: 111 tied with k-th true distance, 0 farther, 0 invalid/duplicate ids)
+  appended to results/v5_tune/138929/benchmark.csv
+[v5-auto-mb2] N=1000000 d=128 batch=10000 k=100  (loaded in 179 ms)
+  latency ms: median 1035.611  min 1035.605  max 1036.229  (3 runs)
+  throughput: 9656.1 queries/s   recall@100: 0.9999
+  tie-aware recall@100: 1.0000  (misses 111: 111 tied with k-th true distance, 0 farther, 0 invalid/duplicate ids)
+  appended to results/v5_tune/138929/benchmark.csv
+[v5-chunk4096] N=1000000 d=128 batch=10000 k=100  (loaded in 178 ms)
+  latency ms: median 1753.439  min 1750.177  max 1757.422  (3 runs)
+  throughput: 5703.1 queries/s   recall@100: 0.9999
+  tie-aware recall@100: 1.0000  (misses 111: 111 tied with k-th true distance, 0 farther, 0 invalid/duplicate ids)
+  appended to results/v5_tune/138929/benchmark.csv
+[v5-chunk16384] N=1000000 d=128 batch=10000 k=100  (loaded in 178 ms)
+  latency ms: median 1520.021  min 1519.119  max 1520.150  (3 runs)
+  throughput: 6578.9 queries/s   recall@100: 0.9999
+  tie-aware recall@100: 1.0000  (misses 111: 111 tied with k-th true distance, 0 farther, 0 invalid/duplicate ids)
+  appended to results/v5_tune/138929/benchmark.csv
+[v5-chunk65536] N=1000000 d=128 batch=10000 k=100  (loaded in 178 ms)
+  latency ms: median 1265.500  min 1264.328  max 1270.682  (3 runs)
+  throughput: 7902.0 queries/s   recall@100: 0.9999
+  tie-aware recall@100: 1.0000  (misses 111: 111 tied with k-th true distance, 0 farther, 0 invalid/duplicate ids)
+  appended to results/v5_tune/138929/benchmark.csv
+PASS: V5 tuning trial completed; results in results/v5_tune/138929

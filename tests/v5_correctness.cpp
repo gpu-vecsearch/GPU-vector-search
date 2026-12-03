@@ -9,6 +9,7 @@
 #include <iostream>
 #include <limits>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 namespace {
@@ -52,10 +53,12 @@ void check_case(std::size_t n, std::size_t b, std::size_t d, std::size_t k, bool
         });
         for (std::size_t rank = 0; rank < k; ++rank) {
             const std::size_t output = query * k + rank;
-            if (indices[output] != expected[rank].index || distances[output] != expected[rank].distance) {
+            const Candidate reference = rank < n ? expected[rank] :
+                Candidate{std::numeric_limits<float>::infinity(), -1};
+            if (indices[output] != reference.index || distances[output] != reference.distance) {
                 std::cerr << "Mismatch: N=" << n << " B=" << b << " d=" << d << " k=" << k
                           << " query=" << query << " rank=" << rank
-                          << " expected=(" << expected[rank].index << ',' << expected[rank].distance
+                          << " expected=(" << reference.index << ',' << reference.distance
                           << ") actual=(" << indices[output] << ',' << distances[output] << ")\n";
                 throw std::runtime_error("V5 disagrees with full-sort reference");
             }
@@ -85,10 +88,10 @@ void check_arguments() {
         search(&input, &input, 1, 1, 0, 1, &output_index, &output_distance);
     });
     expect_exception<std::invalid_argument>([&] {
-        search(&input, &input, 1, 1, 1, 2, &output_index, &output_distance);
+        search(&input, &input, 0, 1, 1, 1, &output_index, &output_distance);
     });
     expect_exception<std::invalid_argument>([&] {
-        search(&input, &input, 65, 1, 1, 65, &output_index, &output_distance);
+        search(&input, &input, 257, 1, 1, 257, &output_index, &output_distance);
     });
     expect_exception<std::invalid_argument>([&] {
         search(nullptr, &input, 1, 1, 1, 1, &output_index, &output_distance);
@@ -105,19 +108,61 @@ void check_arguments() {
 }
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
     try {
+        if (argc > 2 || (argc == 2 && std::string(argv[1]) != "--sanitizer")) {
+            throw std::invalid_argument("usage: test_v5 [--sanitizer]");
+        }
         check_arguments();
+        if (argc == 2) {
+            // Cover every tiled query-size/k specialization without replaying
+            // the million-vector hierarchy case under instrumentation.
+            for (const std::size_t k : {10, 100, 256}) {
+                for (const std::size_t b : {1, 9, 17, 65}) {
+                    check_case(129, b, 33, k);
+                }
+            }
+            check_case(1025, 2, 31, 100, true);
+            check_case(131073, 2, 1, 10, true);
+            for (const std::size_t k : {65, 128, 129}) {
+                check_case(257, 9, 33, k);  // Register-array bucket boundaries.
+            }
+            check_case(129, 2049, 33, 10);  // Full batch plus a one-query remainder.
+            std::cout << "PASS: all V5 sanitizer cases\n";
+            return 0;
+        }
         check_case(1, 1, 1, 1);
         for (const std::size_t d : {1, 31, 32, 33, 128, 129}) {
             check_case(7, 3, d, 1);
             check_case(7, 3, d, 7);
         }
-        check_case(1024, 2, 128, 10);   // Exactly one full chunk.
-        check_case(1025, 3, 128, 64);   // One-element tail: padding and late winner.
-        check_case(2051, 33, 33, 10);   // Three chunks and two query batches.
+        check_case(1024, 2, 128, 10);   // Sixteen complete 64-vector database tiles.
+        check_case(1025, 3, 128, 64);   // One-element database-tile tail and late winner.
+        check_case(2051, 33, 33, 10);   // Query-tile and database-tile tails.
         check_case(2051, 3, 128, 64, true);  // Equal distances across chunks.
-        check_case(64, 2, 128, 64);     // k=N at the supported maximum.
+        check_case(64, 2, 128, 64);
+        check_case(4097, 5, 128, 100);  // Shared test's larger k and chunk tail.
+        check_case(1025, 2, 33, 256);   // Supported maximum with a padded database tile.
+        check_case(256, 2, 128, 256);   // k=N at the supported maximum.
+        check_case(50, 2, 16, 64);      // k>N: (-1, infinity) output padding.
+        check_case(1, 1, 1, 256);       // One real result, 255 padding entries.
+        // With V5_CHUNK_VECTORS=4096 these give exactly 32, 33 and 1025 chunk
+        // lists (one, two and three merge levels). The default run-time chunk
+        // length gives other boundaries; results must be exact either way.
+        check_case(131072, 2, 7, 100);
+        check_case(131073, 2, 7, 100);
+        check_case(4194305, 1, 1, 10, true);
+        for (const std::size_t k : {10, 100, 256}) {
+            for (const std::size_t b : {1, 9, 17, 65}) {
+                check_case(129, b, 33, k);
+            }
+        }
+        check_case(2051, 129, 33, 10);   // Former internal query-batch size: 128+1.
+        check_case(129, 2049, 33, 10);   // Internal batch 2048+1: remainder uses its own chunk plan.
+        check_case(129, 2049, 33, 100);  // Same with the k<=128 query-tile cap.
+        for (const std::size_t k : {16, 17, 32, 33, 63, 65, 127, 128, 129, 255}) {
+            check_case(257, 9, 33, k);  // Lane and register-array bucket boundaries.
+        }
         std::cout << "PASS: all V5 correctness cases\n";
     } catch (const std::exception& error) {
         std::cerr << "FAIL: " << error.what() << '\n';

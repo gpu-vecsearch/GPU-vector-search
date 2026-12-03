@@ -16,14 +16,14 @@ set -euo pipefail
 : "${SLURM_SUBMIT_DIR:?Missing Slurm submit directory}"
 cd "$SLURM_SUBMIT_DIR"
 command -v nvcc
-mkdir -p build
+nvcc --version
+echo "commit=$(git rev-parse HEAD)"
 
-# C++14 suffices for V5 and avoids requiring C++17 from older CUDA toolkits.
-nvcc -std=c++14 -O2 -lineinfo -Xcompiler=-Wall,-Wextra -Iinclude \
-    src/cuda/v5_fused.cu tests/v5_correctness.cpp -o build/v5_correctness
-./build/v5_correctness
+# Match the shared benchmark's compiler flags/architecture targets and force a
+# rebuild: make does not otherwise detect a changed CUDA module or build flags.
+make -B test-v5
 
 # Optional: submit with sbatch --export=ALL,V5_SANITIZE=1 ... to check memory.
 if [[ "${V5_SANITIZE:-0}" == 1 ]]; then
-    compute-sanitizer --error-exitcode 1 ./build/v5_correctness
+    compute-sanitizer --error-exitcode 1 ./build/test_v5 --sanitizer
 fi

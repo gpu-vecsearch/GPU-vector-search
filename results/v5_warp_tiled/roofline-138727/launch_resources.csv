@@ -1,0 +1,9 @@
+kernel,launch__registers_per_thread,launch__registers_per_thread_allocated,launch__shared_mem_per_block_allocated,launch__shared_mem_config_size,launch__occupancy_limit_registers,launch__occupancy_limit_shared_mem
+"v5_tiled_chunks<64, 128>",134,136,48128,65536,1,1
+"v5_tiled_chunks<64, 128>",134,136,48128,65536,1,1
+"v5_tiled_chunks<64, 128>",134,136,48128,65536,1,1
+"v5_tiled_chunks<64, 128>",134,136,48128,65536,1,1
+"v5_tiled_chunks<64, 128>",134,136,48128,65536,1,1
+"v5_tiled_chunks<64, 128>",134,136,48128,65536,1,1
+"v5_tiled_chunks<64, 128>",134,136,48128,65536,1,1
+"v5_tiled_chunks<64, 128>",134,136,48128,65536,1,1

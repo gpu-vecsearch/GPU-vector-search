@@ -11,6 +11,8 @@ and any old copy of it is deleted so stale plots never outlive their data):
   scaling.png     v2 OpenMP speedup vs threads, from benchmark.csv rows labelled
                   v2-t<threads>  (bench_v2 --version v2-t8 with OMP_NUM_THREADS=8)
   gemm.png        cuBLAS GEMM GFLOP/s vs batch, FP32 and FP16 (results/cublas_gemm.csv)
+  v4_variants.png queries/s vs batch for v3 and the three v4 distance kernels
+                  (v4-simple, v4-4x4, v4) from benchmark.csv
 
 When the same (label, batch, k) appears more than once in a CSV, the last row wins,
 so re-running a benchmark replaces its point.
@@ -64,8 +66,28 @@ ENTITIES = [
 SLOT = {label: i for i, (label, _) in enumerate(ENTITIES)}
 NAME = dict(ENTITIES)
 
-KERNEL_NAMES = {"l2_naive_kernel": "distance", "topk_rows_kernel": "top-k",
-                "dist_wmma_kernel": "WMMA distance"}
+# Earlier v4 distance kernels kept for comparison: no palette slot of their own,
+# so they are drawn in recessive ink and told apart by dash and marker.
+# label -> (display name, color, line style, marker)
+VARIANTS = {
+    "v4-simple": ("v4 simple tiling", MUTED, ":", "s"),
+    "v4-4x4": ("v4 4x4 register tile", INK_2, "--", "^"),
+}
+
+KERNEL_NAMES = {
+    "l2_naive_kernel": "distance",
+    "topk_rows_kernel": "top-k",
+    "dist_regtile_kernel": "distance",
+    "dist_regtile8_kernel": "distance",
+    "dist_tiled_kernel": "distance",
+    "row_norms_kernel": "norms",
+    "dist_wmma_kernel": "WMMA distance",
+    "fused_topk_kernel": "WMMA fused distance + top-k",
+}
+# Small setup kernels (a few % of a version's time) left off the roofline so
+# their labels don't crowd the kernels the comparison is about.
+SETUP_KERNELS = {"row_norms_kernel", "v5_norms_kernel", "to_half_padded_kernel",
+                 "gather_kernel"}
 
 
 def style(fig, ax, title, subtitle):
@@ -245,6 +267,7 @@ def place_point_labels(fig, ax, labels):
             t = ax.annotate(text, (x, y), xytext=offset, textcoords="offset points", ha=ha, va=va,
                             fontsize=9, color=INK, linespacing=1.3, arrowprops=leader, zorder=5,
                             bbox=dict(boxstyle="square,pad=0.15", fc=SURFACE, ec="none"))
+            t.update_positions(renderer)  # resolve offset coordinates before measuring the text
             box = Text.get_window_extent(t, renderer)  # the text alone, not its leader line
             if not any(box.overlaps(b) for b in taken):
                 placed = box
@@ -259,10 +282,37 @@ def place_point_labels(fig, ax, labels):
 
 def kernel_label(version, kernel):
     base = re.sub(r"<.*>$", "", kernel)
+    if version == "v5" and base == "fused_chunks":
+        return "v5 direct baseline"
+    if version == "v5" and base == "v5_tiled_chunks":
+        return "v5 tiled + fused top-k"
+    if version == "v5" and base == "v5_norms_kernel":
+        return "v5 norms"
     return "%s %s" % (version, KERNEL_NAMES.get(base, re.sub(r"_kernel$", "", base)))
 
 
 def plot_roofline(rows, micro, out):
+    setup = [r for r in rows if re.sub(r"<.*>$", "", r["kernel"]) in SETUP_KERNELS]
+    if setup:
+        print("roofline: setup kernels not plotted: %s"
+              % ", ".join(kernel_label(r["version"], r["kernel"]) for r in setup))
+    rows = [r for r in rows if r not in setup]
+
+    # One profile per version: the largest batch (profile names look like
+    # v4_b1000_k10). Small-batch profiles answer other questions, and their
+    # padded tiles would sit on the roofline as misleading extra points.
+    def batch_of(r):
+        m = re.search(r"_b(\d+)_", r["profile"])
+        return int(m.group(1)) if m else 0
+    largest = {}
+    for r in rows:
+        largest[r["version"]] = max(largest.get(r["version"], 0), batch_of(r))
+    other = sorted({r["profile"] for r in rows if batch_of(r) != largest[r["version"]]})
+    if other:
+        print("roofline: only the largest-batch profile per version is plotted; skipped %s"
+              % ", ".join(other))
+    rows = [r for r in rows if batch_of(r) == largest[r["version"]]]
+
     pts = [r for r in rows if float(r["gflop"]) > 0 and float(r["achieved_gflops"]) > 0]
     skipped = [kernel_label(r["version"], r["kernel"]) for r in rows if r not in pts]
     if not pts:
@@ -321,13 +371,16 @@ def plot_roofline(rows, micro, out):
     handles, seen, labels = [], set(), []
     for r in pts:
         v = r["version"]
-        color = SERIES[SLOT[v]] if v in SLOT else INK_2
+        color = SERIES[SLOT[v]] if v in SLOT else VARIANTS.get(v, (v, INK_2))[1]
+        marker = VARIANTS[v][3] if v in VARIANTS else "o"
         x, y = float(r["ai_flop_per_byte"]), float(r["achieved_gflops"])
-        h = ax.scatter([x], [y], s=90, color=color, edgecolors=SURFACE, linewidths=2, zorder=4,
-                       label=NAME.get(v, v))
-        if v not in seen:
+        display_name = "v5 direct baseline" if v == "v5" and r["kernel"] == "fused_chunks" else \
+            NAME.get(v, VARIANTS.get(v, (v,))[0])
+        h = ax.scatter([x], [y], s=90, color=color, marker=marker, edgecolors=SURFACE, linewidths=2,
+                       zorder=4, label=display_name)
+        if display_name not in seen:
             handles.append(h)
-            seen.add(v)
+            seen.add(display_name)
         labels.append(((x, y), "%s\n%.0f GFLOP/s, %.0f%% of roof"
                        % (kernel_label(v, r["kernel"]), y, float(r["pct_of_roof"]))))
 
@@ -435,7 +488,54 @@ def plot_gemm(rows, out):
     save(fig, os.path.join(out, "gemm.png"))
 
 
-FIGURES = ("throughput.png", "roofline.png", "scaling.png", "gemm.png")
+def plot_v4_variants(rows, k, out):
+    """Throughput of the three v4 distance kernels, with v3 as the starting point.
+    v3 and v4 keep their colors from every other figure; the earlier v4 kernels are
+    drawn in recessive ink with their own dash and marker, and every line is labelled."""
+    series = [("v3", "v3 naive", SERIES[SLOT["v3"]], "-", "o")]
+    series += [(label,) + VARIANTS[label] for label in ("v4-simple", "v4-4x4")]
+    series += [("v4", "v4 8x8, float4, double buffer", SERIES[SLOT["v4"]], "-", "o")]
+    points = {}
+    for r in rows:
+        if int(r["k"]) == k and r["version"] in {s[0] for s in series}:
+            points.setdefault(r["version"], {})[int(r["batch"])] = float(r["throughput_qps"])
+    if sum(1 for s in series if s[0] in points) < 2:
+        print("v4_variants: fewer than two of v3/v4-simple/v4-4x4/v4 in benchmark.csv, skipped")
+        return
+
+    fig, ax = plt.subplots(figsize=(8, 5))
+    fig.subplots_adjust(top=0.84)
+    style(fig, ax, "v4 distance kernels: throughput vs. query batch size",
+          "SIFT1M (1M x 128), exact top-%d, median of timed runs, database copied to the device "
+          "on every call." % k)
+    handles, ends = [], []
+    for label, name, color, dash, marker in series:
+        if label not in points:
+            continue
+        xs = sorted(points[label])
+        ys = [points[label][x] for x in xs]
+        (h,) = ax.plot(xs, ys, color=color, linewidth=2, linestyle=dash, marker=marker,
+                       markersize=8, markerfacecolor=color, markeredgecolor=SURFACE,
+                       markeredgewidth=2, label=name, zorder=3)
+        handles.append(h)
+        ends.append((xs, ys, name))
+    ax.set_xscale("log")
+    ax.set_yscale("log")
+    log_axis(ax.xaxis)
+    ally = [y for _, ys, _ in ends for y in ys]
+    log_axis(ax.yaxis, min(ally), max(ally))
+    label_axes(ax, "Queries per batch", "Queries per second")
+    # Longer handles than legend() uses, so each line's dash pattern is visible.
+    ax.legend(handles=handles, loc="upper left", frameon=False, fontsize=9.5, labelcolor=INK_2,
+              handlelength=3, borderaxespad=0.2)
+    right = ax.get_xlim()[1]
+    ax.set_xlim(right=max(max(xs) for xs, _, _ in ends) * 8)
+    if not end_labels(fig, ax, ends):
+        ax.set_xlim(right=right)
+    save(fig, os.path.join(out, "v4_variants.png"))
+
+
+FIGURES = ("throughput.png", "roofline.png", "scaling.png", "gemm.png", "v4_variants.png")
 
 
 def main():
@@ -460,6 +560,7 @@ def main():
                   read_csv(os.path.join(args.results, "micro.csv")), out)
     plot_scaling(bench, args.k, args.scaling_batch, out)
     plot_gemm(read_csv(os.path.join(args.results, "cublas_gemm.csv")), out)
+    plot_v4_variants(bench, args.k, out)
 
 
 if __name__ == "__main__":
