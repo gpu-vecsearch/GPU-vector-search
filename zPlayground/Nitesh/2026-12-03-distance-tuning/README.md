@@ -76,4 +76,36 @@ last row, as the target.
 
 ## Results
 
-To be filled in after the Euler run.
+RTX 4000 Ada on Euler. Every kernel passed every exact check, and none spill
+registers. Times are the median of 5 at the GPU's normal (boost) clocks, so they
+are lower than Nsight Compute's, which locks base clocks.
+
+1,000 queries x 1,000,000 vectors x 128 (one SIFT1M batch):
+
+| Kernel | ms | GFLOP/s | vs current v4 | Registers | Shared memory |
+| --- | --- | --- | --- | --- | --- |
+| `dist_regtile4_kernel` (current v4) | 50.6 | 5,057 | 1.00x | 64 | 8.3 KB |
+| `dist_vec4_kernel` (step 1) | 38.4 | 6,660 | 1.32x | 45 | 8.7 KB |
+| `dist_regtile8_kernel` (step 2) | 25.7 | 9,972 | 1.97x | 115 | 8.4 KB |
+| `dist_regtile8_db_kernel` (step 3) | 25.7 | 9,960 | 1.97x | 125 | 16.9 KB |
+| cuBLAS SGEMM + separate norm kernel | 45.5 | 5,623 | 1.11x | | |
+
+1,024 x 200,000 x 128 gives the same picture: 10.3, 7.7, 5.2 and 5.2 ms.
+
+- **float4 alone gives 1.3x**, from fewer shared-memory and global load
+  instructions for the same arithmetic.
+- **8 x 8 per thread gives another 1.5x.** Four times the multiply-adds per
+  shared-memory read, and half the database reloads.
+- **Double buffering adds nothing on top of 8 x 8.** Each slice already keeps a
+  thread busy for 512 multiply-adds, and with two blocks per SM one block
+  computes while the other waits on its loads, which already hides the load
+  time. The second buffer costs 10 more registers and twice the shared memory.
+- **The cuBLAS row is not a like-for-like comparison.** It writes the 4 GB
+  matrix, then reads and writes it again to add the norms. Our kernels add the
+  norms while writing, once. SGEMM alone measured 20.4 ms earlier, so the 8 x 8
+  kernel is about 1.25x from it, down from about 2.5x for the current kernel.
+
+The step 3 kernel (all three changes) went into `src/cuda/v4_tiled.cu` as the
+new default v4 kernel, under the name `dist_regtile8_kernel`. It is no faster
+than step 2, but it is what the team planned, and the comparison above shows
+what double buffering adds on this GPU: nothing measurable.
