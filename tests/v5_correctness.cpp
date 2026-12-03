@@ -127,6 +127,7 @@ int main(int argc, char** argv) {
             for (const std::size_t k : {65, 128, 129}) {
                 check_case(257, 9, 33, k);  // Register-array bucket boundaries.
             }
+            check_case(129, 2049, 33, 10);  // Full batch plus a one-query remainder.
             std::cout << "PASS: all V5 sanitizer cases\n";
             return 0;
         }
@@ -145,15 +146,20 @@ int main(int argc, char** argv) {
         check_case(256, 2, 128, 256);   // k=N at the supported maximum.
         check_case(50, 2, 16, 64);      // k>N: (-1, infinity) output padding.
         check_case(1, 1, 1, 256);       // One real result, 255 padding entries.
-        check_case(131072, 2, 7, 100);  // Exactly 32 tiled chunk lists.
-        check_case(131073, 2, 7, 100);  // 33 lists: second level and inactive lanes.
-        check_case(4194305, 1, 1, 10, true);  // 1025 tiled lists: three merge levels.
+        // With V5_CHUNK_VECTORS=4096 these give exactly 32, 33 and 1025 chunk
+        // lists (one, two and three merge levels). The default run-time chunk
+        // length gives other boundaries; results must be exact either way.
+        check_case(131072, 2, 7, 100);
+        check_case(131073, 2, 7, 100);
+        check_case(4194305, 1, 1, 10, true);
         for (const std::size_t k : {10, 100, 256}) {
             for (const std::size_t b : {1, 9, 17, 65}) {
                 check_case(129, b, 33, k);
             }
         }
-        check_case(2051, 129, 33, 10);   // New internal query-batch size: 128+1.
+        check_case(2051, 129, 33, 10);   // Former internal query-batch size: 128+1.
+        check_case(129, 2049, 33, 10);   // Internal batch 2048+1: remainder uses its own chunk plan.
+        check_case(129, 2049, 33, 100);  // Same with the k<=128 query-tile cap.
         for (const std::size_t k : {16, 17, 32, 33, 63, 65, 127, 128, 129, 255}) {
             check_case(257, 9, 33, k);  // Lane and register-array bucket boundaries.
         }

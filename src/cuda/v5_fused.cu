@@ -16,13 +16,14 @@
 //   Wall-clock search() timing includes transfers; it is not kernel-only timing.
 //
 // The default reuses V4's register-blocked dot products, selects each tile on
-// chip, and retains top-k across 64 database tiles (4096 database vectors).
+// chip, and retains top-k across a run-time chunk of database tiles (sized so
+// the grid has about 8 blocks per SM; see tiled_chunk_vectors).
 // Warp-level merges combine groups of 32 sorted lists until one list remains.
 // The optional direct baseline uses warp distances and serial local insertion.
-// At most 128 queries (32 for the direct baseline) are processed per batch.
-// Partial lists occupy batch*ceil(N/chunk_size)*k distance/index pairs.
-// Tiled N=1,000,000, batch=128, k=10 uses about 2.39 MiB for partial lists
-// plus merge scratch, versus 488.28 MiB for that batch's dense FP32 matrix.
+// At most 2048 queries (32 for the direct baseline) are processed per batch.
+// Partial lists occupy batch*chunks*k distance/index pairs. For example,
+// N=1,000,000, batch=2048, k=10 on a 48-SM GPU uses 12 chunks: about 1.9 MiB
+// of partial lists, versus 7.6 GiB for that batch's dense FP32 matrix.
 // Hierarchical merging adds scratch for batch*ceil(chunks/32)*k pairs, and
 // reuses the original partial buffer for alternating levels.
 
@@ -31,6 +32,8 @@
 
 #include <algorithm>
 #include <climits>
+#include <cstdlib>
+#include <initializer_list>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -41,8 +44,11 @@ constexpr int max_k = 256;
 constexpr std::size_t chunk_size = 1024;
 constexpr std::size_t query_batch_size = 32;
 #else
-constexpr std::size_t chunk_size = 4096;
-constexpr std::size_t query_batch_size = 128;
+// Tiled path: chunk length is chosen per batch at run time (see
+// tiled_chunk_vectors). Larger query batches let each database tile be reused
+// by more queries, as in V4, while partial lists stay a few MiB.
+constexpr std::size_t query_batch_size = 2048;
+constexpr std::size_t tile_vectors = 64;  // BN of the tiled kernel.
 #endif
 constexpr std::size_t merge_width = 32;
 
@@ -140,6 +146,30 @@ __global__ void fused_chunks(const float* database, const float* queries,
 }
 #else
 #include "v5_tiled.cuh"
+
+// Database vectors per fused block. Every chunk restarts its top-k list, and
+// while a list is filling almost every tile triggers a selection pass, so
+// fewer, longer chunks cut selection work sharply. The grid still needs enough
+// blocks to fill the GPU: aim for about 8 blocks per SM across the query tiles.
+// V5_CHUNK_VECTORS (environment, rounded up to a multiple of 64) overrides the
+// choice for tuning sweeps and chunk-boundary tests; results stay exact for any value.
+std::size_t tiled_chunk_vectors(std::size_t database_count, std::size_t batch, int k, int sm_count) {
+    const std::size_t all = (database_count + tile_vectors - 1) / tile_vectors * tile_vectors;
+    if (const char* text = std::getenv("V5_CHUNK_VECTORS")) {
+        const unsigned long long requested = std::strtoull(text, nullptr, 10);
+        if (requested > 0) {
+            const std::size_t rounded =
+                (static_cast<std::size_t>(requested) + tile_vectors - 1) / tile_vectors * tile_vectors;
+            return std::min(rounded, all);
+        }
+    }
+    const std::size_t bm = static_cast<std::size_t>(v5_query_tile(k, batch));
+    const std::size_t query_tiles = (batch + bm - 1) / bm;
+    const std::size_t target_blocks = 8 * static_cast<std::size_t>(sm_count > 0 ? sm_count : 1);
+    const std::size_t chunks = std::max<std::size_t>(1, (target_blocks + query_tiles - 1) / query_tiles);
+    const std::size_t vectors = (database_count + chunks - 1) / chunks;
+    return std::min(all, (vectors + tile_vectors - 1) / tile_vectors * tile_vectors);
+}
 #endif
 
 // Exactly one full warp per (query, group of up to 32 sorted input lists).
@@ -218,17 +248,41 @@ void search(const float* database, const float* queries,
     const std::size_t output_elements = product(query_count, k);
     product(output_elements, sizeof(float));
     product(output_elements, sizeof(int));
-    const std::size_t chunks = (database_count + chunk_size - 1) / chunk_size;
-    const std::size_t batch_capacity = std::min(query_count, query_batch_size);
-    const std::size_t partial_elements = product(product(batch_capacity, chunks), k);
-    const std::size_t merge_elements = chunks > merge_width ?
-        product(product(batch_capacity, (chunks + merge_width - 1) / merge_width), k) : 0;
-
     int device = 0;
     cudaDeviceProp properties{};
     check_cuda(cudaGetDevice(&device), "get device");
     check_cuda(cudaGetDeviceProperties(&properties, device), "get device properties");
-    if (chunks > static_cast<std::size_t>(properties.maxGridSize[0]) ||
+
+    const std::size_t batch_capacity = std::min(query_count, query_batch_size);
+    // Database vectors per chunk for a batch of this many queries.
+    auto chunk_vectors_for = [&](std::size_t batch) -> std::size_t {
+#ifdef V5_DIRECT_DISTANCE
+        (void)batch;
+        return chunk_size;
+#else
+        return tiled_chunk_vectors(database_count, batch, static_cast<int>(k),
+                                   properties.multiProcessorCount);
+#endif
+    };
+    // Only two batch sizes occur: full batches and one final remainder.
+    std::size_t partial_elements = 0;
+    std::size_t merge_elements = 0;
+    std::size_t max_chunks = 0;
+    const std::size_t remainder = query_count % batch_capacity;
+    for (const std::size_t batch : {batch_capacity, remainder}) {
+        if (batch == 0) {
+            continue;
+        }
+        const std::size_t vectors = chunk_vectors_for(batch);
+        const std::size_t chunks = (database_count + vectors - 1) / vectors;
+        max_chunks = std::max(max_chunks, chunks);
+        partial_elements = std::max(partial_elements, product(product(batch, chunks), k));
+        if (chunks > merge_width) {
+            merge_elements = std::max(merge_elements,
+                product(product(batch, (chunks + merge_width - 1) / merge_width), k));
+        }
+    }
+    if (max_chunks > static_cast<std::size_t>(properties.maxGridSize[0]) ||
         batch_capacity > static_cast<std::size_t>(properties.maxGridSize[1])) {
         throw std::invalid_argument("V5 grid exceeds device limits");
     }
@@ -253,9 +307,12 @@ void search(const float* database, const float* queries,
 
     for (std::size_t first = 0; first < query_count;) {
         const std::size_t batch = std::min(batch_capacity, query_count - first);
+        const std::size_t chunk_vectors = chunk_vectors_for(batch);
+        const std::size_t chunks = (database_count + chunk_vectors - 1) / chunk_vectors;
         check_cuda(cudaMemcpy(device_queries.get(), queries + first * dimension,
                               batch * dimension * sizeof(float), cudaMemcpyHostToDevice), "copy queries");
 #ifdef V5_DIRECT_DISTANCE
+        (void)chunk_vectors;  // Always chunk_size for the direct baseline.
         fused_chunks<<<dim3(static_cast<unsigned>(chunks), static_cast<unsigned>(batch)), 32>>>(
             device_database.get(), device_queries.get(), database_count, dimension, chunks,
             static_cast<int>(k), partial_distances.get(), partial_indices.get());
@@ -263,8 +320,8 @@ void search(const float* database, const float* queries,
 #else
         v5_row_norms(device_queries.get(), query_norms.get(), batch, dimension);
         v5_launch_tiled(device_queries.get(), device_database.get(), query_norms.get(),
-            database_norms.get(), batch, database_count, dimension, chunks, static_cast<int>(k),
-            partial_distances.get(), partial_indices.get(), first == 0 || batch != batch_capacity);
+            database_norms.get(), batch, database_count, dimension, chunks, chunk_vectors,
+            static_cast<int>(k), partial_distances.get(), partial_indices.get());
 #endif
         const float* current_distances = partial_distances.get();
         const int* current_indices = partial_indices.get();
