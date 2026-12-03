@@ -354,3 +354,16 @@ The batch-1/k=10 tiled run ranged from 35.276 to 116.452 ms, so its near-tie
 with V4 is not strong evidence of a performance difference. These comparisons
 use binaries freshly built and run in the same allocation; they do not assume
 the physical GPU matches earlier archived direct-baseline jobs.
+
+Diagnostic profile 138590 (`83bb2e9`, CUDA 13.0, Nsight Compute 2025.3)
+ran on **SFF Ada**, UUID `GPU-f881998d-2e67-780b-60df-56138b9d5184`.
+Its raw counters and detailed first-launch report are isolated under
+`results/v5_tiled_profile/138590/`; they are not full-size Ada benchmark data.
+Across 33 launches, tiled fusion consumed 909.235 ms, norms 2.036 ms, and
+merges 0.258 ms of profiler-measured kernel time. The first fused launch used
+80 registers/thread, no local-memory spilling, and 76,160 bytes of allocated
+shared memory/block. Shared memory limited residency to one block/SM;
+achieved occupancy was 16.67%, with no eligible warp in 77% of scheduler cycles.
+This motivates testing smaller shared selection buffers and warp-local sorting.
+It does not prove the same bottleneck or a speedup on full-size Ada. The
+profiler's replay-instrumented whole-search latencies are not benchmark timings.
