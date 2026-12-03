@@ -78,3 +78,22 @@ End to end (bench 138214 vs 138432, euler04): B=1000 150.0 -> 141.8 ms; B=10000 
 **Consequence for benchmarks.** `bench.sbatch` times back-to-back calls. Any version that allocates and frees a large device buffer in every `search()` call pays the previous call's free in the next call's upload. For v6/v6q that is the distance chunk buffer: 4 GB at B=1000, 17 GB at B=10000. Cold calls, or calls spaced out in time, don't pay it. v3/v4 follow the same allocate/free pattern, so their large-batch numbers probably include it too; this hasn't been checked.
 
 **Fix options** (not applied yet): keep the distance buffer alive between calls, or allocate it from a stream-ordered memory pool (`cudaMallocAsync`/`cudaFreeAsync` with a high `cudaMemPoolAttrReleaseThreshold`), so the memory is never returned to the driver. Either way v6/v6q at B=10000 would drop by about 250 ms. v6f doesn't allocate the distance matrix, so it avoids most of the cost by design.
+
+## 2026-12-03: does V5 really beat V4? (k=10: probably not; k=100: yes)
+
+Checked against `origin/main` at `c523e5f`. Nothing on main or on any other team branch addresses the cudaFree slowdown above. v3 (`v3_naive.cu:101/128`) and v4 (`v4_tiled.cu:451/468`) still allocate and free the dense distance chunk buffer in every `search()` call. V5 allocates only about 2 MB of partial results plus the 512 MB database copy, so it is mostly unaffected (about 9 ms by the measured rate). The V5 section of `docs/report.md` already suspects V4's per-call 4 GB buffer as the reason V5 wins end-to-end ("That split was not measured directly"). The test above measures that cost and corrects the cause: it is the *previous* call's `cudaFree`, not the allocation itself.
+
+**k=10.** From main's report, batch 1000: the 8x8 V4 kernels take 46.8 ms and V5's take 101.2 ms (ncu, same base clock). End to end, V4 takes 147.1 ms and V5 97.4 ms. With the free cost removed (estimate: about 17–18 ms per GB freed, measured for v6's buffer sizes; V4's chunk sizes differ slightly):
+
+| Batch | V4 measured | Estimated free cost | V4 without it (est.) | V5 measured |
+| ---: | ---: | ---: | ---: | ---: |
+| 1000 | 147.1 ms | ~72 ms (4 GB) | ~75 ms | 97.4 ms |
+| 10000 | 721.4 ms | ~250–260 ms (~15 GB) | ~465 ms | 651.1 ms |
+
+So V5's k=10 lead is very likely due to V4's per-call free, not to better kernels. This is an estimate, not measured for V4/V5. To measure it, a `CALLS=3` nsys trace of `bench_v4` and `bench_v5` would show the warm upload slowdown directly; `slurm/v6_nsys.sbatch` would need `VERSION=v4|v5` allowed.
+
+**k=100.** V5's win is real: 1.03 s against 15.5 s for the 4x4 V4 at batch 10000; no 8x8 V4 k=100 result exists. V4's separate top-k pass over the dense matrix grows with k, while V5 keeps candidates on chip. A 250 ms free cost doesn't change a 15x gap.
+
+**For v6f.** Fusion clearly pays off for large k. At small k it doesn't automatically beat a tuned unfused GEMM: V5's fused kernel, with 32-thread blocks on CUDA cores, is slower than V4's. Compare v6f against v6q on **kernel time** as well as end to end, so that a win from avoiding the free isn't reported as a kernel win.
+
+The user passed these findings (the cudaFree slowdown and the V4/V5 implication) to the team on 2026-12-03.
