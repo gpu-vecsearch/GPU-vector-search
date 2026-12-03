@@ -1,5 +1,7 @@
 #include "search.h"
 #include "cpu_topk.h"
+#include <cstdlib>
+#include <string>
 
 #include <algorithm>
 #include <stdexcept>
@@ -35,7 +37,15 @@ void search(
     if (k == 0 || query_count == 0)
         return;
 
-    constexpr std::size_t QUERY_BLOCK = 16;
+    const char* qb_env = std::getenv("QUERY_BLOCK");
+
+    const std::size_t QUERY_BLOCK =
+        qb_env ? std::stoul(qb_env) : 16;
+
+    if (QUERY_BLOCK == 0)
+    {
+        throw std::invalid_argument("Query block size must be positive");
+    }
 
     const std::size_t num_blocks =
         query_count / QUERY_BLOCK +
