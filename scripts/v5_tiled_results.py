@@ -112,7 +112,7 @@ def main():
         import matplotlib.pyplot as plt
         fig, axes = plt.subplots(2, 2, figsize=(11, 7))
         for col, k in enumerate(('10', '100')):
-            for label, title, color in zip(LABELS, ('V4 tiled', 'V5 tiled + fused top-k', 'V5 direct baseline'),
+            for label, title, color in zip(LABELS, ('V4 tiled (4x4 kernel)','V5 tiled + fused top-k', 'V5 direct baseline'),
                                             ('#2871b5', '#16846a', '#b46c27')):
                 selected = sorted((r for r in rows if r['version'] == label and r['k'] == k),
                                   key=lambda r: int(r['batch']))

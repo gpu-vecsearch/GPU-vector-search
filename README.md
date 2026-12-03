@@ -37,13 +37,13 @@ Each version links the same driver (`bench/bench.cpp`) against its own `search()
 
 **Correctness test** for v3 and v4 (random data, exact match against CPU brute force): `sbatch slurm/v3_test.sbatch`, `sbatch slurm/v4_test.sbatch`.
 
-**v4 kernel variants:** `make v4` uses the register-blocked tiled distance kernel. `make v4-simple` builds `build/bench_v4-simple` and `build/test_v4-simple` with the one-output-per-thread tiled kernel instead, labelled `v4-simple` in the CSV, so the two can be compared with the same scripts (`--export=ALL,VERSION=v4-simple`).
+**v4 kernel variants:** `make v4` uses the register-blocked tiled distance kernel with 8 × 8 outputs per thread, `float4` loads and double-buffered shared memory. `make v4-4x4` builds `build/bench_v4-4x4` and `build/test_v4-4x4` with the earlier 4 × 4 register-blocked kernel, and `make v4-simple` builds `build/bench_v4-simple` and `build/test_v4-simple` with the one-output-per-thread tiled kernel. Each is labelled with its own name in the CSV, so all three can be compared with the same scripts (`--export=ALL,VERSION=v4-4x4`).
 
 **Roofline profiling** (Nsight Compute): `sbatch slurm/ncu.sbatch` profiles v3 (`--export=ALL,VERSION=v4,BATCH=1000` for others). It writes `results/ncu/<tag>_raw.csv` (commit it) and a `.ncu-rep` report for the Nsight Compute GUI (git-ignored), then runs `python3 scripts/roofline.py`, which turns every raw CSV into `results/roofline.csv`: arithmetic intensity, achieved GFLOP/s and GB/s, and % of the roof per kernel.
 
 **Baselines and ceilings** (FAISS GPU, cuBLAS GEMM, bandwidth/FMA microbenchmarks): `bash scripts/setup_faiss.sh` once on a login node, then `sbatch slurm/baselines.sbatch`. See [baselines/README.md](baselines/README.md) for what each measures and how to compare fairly.
 
-**Plots:** `python3 scripts/plot.py` (with matplotlib, e.g. `$HOME/.venvs/vecsearch-faiss/bin/python scripts/plot.py` after `setup_faiss.sh`) writes `results/plots/`: throughput vs batch for every version and FAISS, the roofline, v2 thread scaling, and cuBLAS GEMM. Figures with no data yet are skipped. For v2 scaling, record each thread count as its own label: `OMP_NUM_THREADS=8 ./build/bench_v2 --version v2-t8`.
+**Plots:** `python3 scripts/plot.py` (with matplotlib, e.g. `$HOME/.venvs/vecsearch-faiss/bin/python scripts/plot.py` after `setup_faiss.sh`) writes `results/plots/`: throughput vs batch for every version and FAISS, the roofline, v2 thread scaling, cuBLAS GEMM, and the three v4 distance kernels against v3 (`v4_variants.png`). Figures with no data yet are skipped. For v2 scaling, record each thread count as its own label: `OMP_NUM_THREADS=8 ./build/bench_v2 --version v2-t8`.
 
 Set `CUDA_ARCH` to target one GPU, e.g. `make v3 CUDA_ARCH=-arch=sm_89`.
 
@@ -60,21 +60,25 @@ Set `CUDA_ARCH` to target one GPU, e.g. `make v3 CUDA_ARCH=-arch=sm_89`.
 
 ## Results
 
-**V5 (fused top-k CUDA).** V5 reuses V4's register-blocked distance kernel and
-selects the top-k inside it, so the dense distance matrix is never written.
-Its chunk length is chosen at run time, and the kernel fits two blocks per SM.
-In final job 138974 on the full-size RTX 4000 Ada, V5 passed 51 generated-data
-cases, four shared cases and memcheck/racecheck/synccheck. It was faster than
-same-job V4 in all ten SIFT1M configurations, with tie-aware recall 1.0:
+**V5 (fused top-k CUDA).** V5 reuses V4's 4 × 4 register-blocked distance
+kernel (now built as `v4-4x4`) and selects the top-k inside it, so the dense
+distance matrix is never written. Its chunk length is chosen at run time, and
+the kernel fits two blocks per SM. In final job 138974 on the full-size RTX 4000
+Ada, V5 passed 51 generated-data cases, four shared cases and
+memcheck/racecheck/synccheck. It was faster than same-job V4 (4 × 4 kernel) in
+all ten SIFT1M configurations, with tie-aware recall 1.0:
 
-| Batch | k=10: V4 → V5 (ms) | k=100: V4 → V5 (ms) |
+| Batch | k=10: V4 4×4 → V5 (ms) | k=100: V4 4×4 → V5 (ms) |
 |---:|---|---|
 | 1,000 | 168.3 → 97.4 (1.73×) | 1,821.7 → 144.1 (12.6×) |
 | 10,000 | 951.5 → 651.1 (1.46×) | 15,491.8 → 1,034.0 (15.0×) |
 
-FAISS (end-to-end) is still 1.84× faster at 10,000 queries, k=10. Profiling job
-138984 places the fused kernel at 73.2 FLOP/byte and 2,662 GFLOP/s (14.4% of the
-compute roof). See the [V5 report section](docs/report.md#v5-fused-cuda-top-k),
+V5 was not re-measured against the newer 8 × 8 V4 kernel. Compared across
+separate jobs at k=10, V5 is still faster end-to-end (147.1 → 97.4 ms at 1,000
+queries, 721.4 → 651.1 ms at 10,000), but the 8 × 8 distance kernel alone is
+much faster than V5's fused kernel. FAISS (end-to-end) is still 1.84× faster
+than V5 at 10,000 queries, k=10. Profiling job 138984 places the fused kernel at
+73.2 FLOP/byte and 2,662 GFLOP/s (14.4% of the compute roof). See the [V5 report section](docs/report.md#v5-fused-cuda-top-k),
 [final comparison plot](results/plots/v5_tiled_final.png),
 [final measurements](results/v5_warp_tiled/138974/benchmark.csv),
 [throughput](results/plots/throughput.png) and
