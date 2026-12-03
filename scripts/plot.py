@@ -64,7 +64,16 @@ ENTITIES = [
 SLOT = {label: i for i, (label, _) in enumerate(ENTITIES)}
 NAME = dict(ENTITIES)
 
-KERNEL_NAMES = {"l2_naive_kernel": "distance", "topk_rows_kernel": "top-k"}
+KERNEL_NAMES = {
+    "l2_naive_kernel": "distance",
+    "topk_rows_kernel": "top-k",
+    "dist_regtile_kernel": "distance",
+    "dist_tiled_kernel": "distance",
+    "row_norms_kernel": "norms",
+}
+# Small setup kernels (a few % of a version's time) left off the roofline so
+# their labels don't crowd the kernels the comparison is about.
+SETUP_KERNELS = {"row_norms_kernel"}
 
 
 def style(fig, ax, title, subtitle):
@@ -269,6 +278,27 @@ def kernel_label(version, kernel):
 
 
 def plot_roofline(rows, micro, out):
+    setup = [r for r in rows if re.sub(r"<.*>$", "", r["kernel"]) in SETUP_KERNELS]
+    if setup:
+        print("roofline: setup kernels not plotted: %s"
+              % ", ".join(kernel_label(r["version"], r["kernel"]) for r in setup))
+    rows = [r for r in rows if r not in setup]
+
+    # One profile per version: the largest batch (profile names look like
+    # v4_b1000_k10). Small-batch profiles answer other questions, and their
+    # padded tiles would sit on the roofline as misleading extra points.
+    def batch_of(r):
+        m = re.search(r"_b(\d+)_", r["profile"])
+        return int(m.group(1)) if m else 0
+    largest = {}
+    for r in rows:
+        largest[r["version"]] = max(largest.get(r["version"], 0), batch_of(r))
+    other = sorted({r["profile"] for r in rows if batch_of(r) != largest[r["version"]]})
+    if other:
+        print("roofline: only the largest-batch profile per version is plotted; skipped %s"
+              % ", ".join(other))
+    rows = [r for r in rows if batch_of(r) == largest[r["version"]]]
+
     pts = [r for r in rows if float(r["gflop"]) > 0 and float(r["achieved_gflops"]) > 0]
     skipped = [kernel_label(r["version"], r["kernel"]) for r in rows if r not in pts]
     if not pts:
