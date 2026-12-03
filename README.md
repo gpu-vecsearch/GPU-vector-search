@@ -53,7 +53,7 @@ Set `CUDA_ARCH` to target one GPU, e.g. `make v3 CUDA_ARCH=-arch=sm_89`.
 | v2 | OpenMP CPU | TODO |
 | v3 | Naive CUDA | Done |
 | v4 | Tiled CUDA | In Progress |
-| v5 | Fused CUDA | Done: correctness, sanitizers and full-size Ada final sweep passed |
+| v5 | Fused CUDA | Done|
 | v6 | WMMA CUDA | TODO |
 
 ## Results
