@@ -28,3 +28,27 @@ The compiler was correct; the benchmark was wrong. This is the same trap `micro/
 **Open question.** ncu's `sm__inst_executed_pipe_tensor_op_hmma.sum.peak_sustained` is 24 HMMA/cycle device-wide (2,048 FLOP/clock/SM), about 2x the corrected measurement. A possible reason is that FP32 accumulate runs at half the FP16-accumulate rate on this GPU; this is not verified. Until it is resolved, use the measured `tc_check` ceiling as v6's Tensor Core roof rather than ncu's peak.
 
 **For the report (methodology).** Check every microbenchmark against an independent count. Here, an ncu instruction count against the expected count from the code caught a 2x error that the benchmark's own output gave no sign of. Optional extra evidence: `cuobjdump -sass build/tc_check | grep -c HMMA` before and after the fix.
+
+## 2026-12-02: v6 vs v6q (block order), batch 1000 on SIFT1M
+
+v6 launches database tiles fastest (the same order as v4), so every 64-query tile streams the whole 256 MB FP16 database from DRAM again. v6q (`-DV6_QUERY_MAJOR`, `make v6q`) launches query tiles fastest, so blocks that run at the same time share a database tile and reuse it from L2. The math and the results are identical (`test_v6q` ALL PASS, recall unchanged).
+
+| `dist_wmma_kernel`, B=1000 | v6 (ncu 138399) | v6q (ncu 138434) |
+| --- | ---: | ---: |
+| Time under ncu (SM clock locked at 1.5 GHz) | 25.3 ms | 20.0 ms |
+| Time under nsys (boost clock; 138384 / 138433) | 27.2 ms | 18.2 ms |
+| Arithmetic intensity | 32.6 FLOP/B | 62.5 FLOP/B |
+| DRAM traffic (2.56e11 FLOP / intensity) | 7.9 GB | 4.1 GB |
+| DRAM throughput | 322 GB/s (94%) | 212 GB/s (62%) |
+| L2 hit rate | — | 97.5% |
+
+End to end (bench 138214 vs 138432, euler04): B=1000 150.0 -> 141.8 ms; B=10000 724.3 -> 619.2 ms. The saving equals the kernel-time saving in the nsys traces, so all of it comes from the distance kernel.
+
+**Why v6q reaches only 62% of DRAM bandwidth** (ncu details, job 138434):
+- Occupancy is 2 blocks (16 warps) per SM, 33%. Two limits apply at once: registers (2 blocks) and shared memory (2 blocks). The 33.8 KB shared buffer is sized by the FP32 output staging tile (64 x 132 floats); the Q/X input tiles need only 15 KB.
+- The largest stall is the L1TEX scoreboard: 4.7 of 12.3 cycles between issued instructions, which is waiting on global loads. The global-to-shared copies are synchronous and not double-buffered, so 16 warps can't hide the latency, and each block's multiply phase and store phase don't overlap.
+- Remaining headroom: at 342 GB/s the 4 GB write takes about 12 ms, compared with 18–20 ms now. At B=10000, full chunks already run at about 284 GB/s (59 ms for 16.9 GB), so the headroom there is about 10 ms per chunk.
+
+**Not pursued for v6q:** the gain (about 8 ms of 142 at B=1000) is small next to top-k (135 ms at B=10000) and the unexplained non-GPU time (about 300 ms at B=10000). Possible fixes: a smaller output staging tile plus `__launch_bounds__(256, 3)` for 3 blocks/SM, or `cp.async` double buffering. Both lessons apply to v6f, whose shared top-k lists also take shared memory.
+
+**ncu clock.** ncu locks the SM clock at the 1.5 GHz base clock, so kernel times under ncu are longer than under nsys or the benchmark. ncu's tensor peak, 147.4 TFLOP/s, is 24 HMMA x 4096 FLOP x 1.5 GHz. Our measured rate of 1,024 FLOP/clock/SM corresponds to 73.7 TFLOP/s at 1.5 GHz. That is the Tensor Core roof consistent with ncu-measured points; 106.9 TFLOP/s is the same hardware at its boost clock.
