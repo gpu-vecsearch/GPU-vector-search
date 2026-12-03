@@ -259,6 +259,12 @@ def place_point_labels(fig, ax, labels):
 
 def kernel_label(version, kernel):
     base = re.sub(r"<.*>$", "", kernel)
+    if version == "v5" and base == "fused_chunks":
+        return "v5 direct baseline"
+    if version == "v5" and base == "v5_tiled_chunks":
+        return "v5 tiled + fused top-k"
+    if version == "v5" and base == "v5_norms_kernel":
+        return "v5 norms"
     return "%s %s" % (version, KERNEL_NAMES.get(base, re.sub(r"_kernel$", "", base)))
 
 
@@ -309,11 +315,12 @@ def plot_roofline(rows, micro, out):
         v = r["version"]
         color = SERIES[SLOT[v]] if v in SLOT else INK_2
         x, y = float(r["ai_flop_per_byte"]), float(r["achieved_gflops"])
+        display_name = "v5 direct baseline" if v == "v5" and r["kernel"] == "fused_chunks" else NAME.get(v, v)
         h = ax.scatter([x], [y], s=90, color=color, edgecolors=SURFACE, linewidths=2, zorder=4,
-                       label=NAME.get(v, v))
-        if v not in seen:
+                       label=display_name)
+        if display_name not in seen:
             handles.append(h)
-            seen.add(v)
+            seen.add(display_name)
         labels.append(((x, y), "%s\n%.0f GFLOP/s, %.0f%% of roof"
                        % (kernel_label(v, r["kernel"]), y, float(r["pct_of_roof"]))))
 

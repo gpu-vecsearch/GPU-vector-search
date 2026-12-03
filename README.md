@@ -53,7 +53,7 @@ Set `CUDA_ARCH` to target one GPU, e.g. `make v3 CUDA_ARCH=-arch=sm_89`.
 | v2 | OpenMP CPU | TODO |
 | v3 | Naive CUDA | Done |
 | v4 | Tiled CUDA | In Progress |
-| v5 | Fused CUDA | Done: correctness, sanitizers and full-size Ada final sweep passed |
+| v5 | Fused CUDA | Done: correctness, sanitizers, final benchmarks and tiled-kernel roofline |
 | v6 | WMMA CUDA | TODO |
 
 ## Results
@@ -70,6 +70,12 @@ tiled version; earlier direct results remain archived. See the
 [final measurements](results/v5_warp_tiled/138671/benchmark.csv). Run
 `sbatch slurm/v5_tiled_check.sbatch` to test it and compare with V4/direct V5.
 Build `build/bench_v5_direct` to retain the earlier direct-distance comparison.
+The report separates final tiled V5 from its historical direct baseline.
+Full-size Ada profiling job 138727 captured all 33 final-kernel launches:
+the fused kernel has intensity 31.98 FLOP/byte and achieves 1421 GFLOP/s,
+13.0% of its modeled roof. This does not indicate saturated DRAM bandwidth.
+Its raw counters and summary are archived in
+[`results/v5_warp_tiled/roofline-138727/`](results/v5_warp_tiled/roofline-138727/).
 
 The archived direct-distance V5 baseline is validated on SIFT1M for all five query batch sizes at k=10 and k=100,
 with tie-aware recall 1.0. Its warp-level merge improves end-to-end latency
@@ -84,6 +90,8 @@ See the [V5 report section](docs/report.md#v5-fused-cuda-top-k),
 Figures: [throughput](results/plots/throughput.png),
 [warp-merge speedup](results/plots/v5_merge_speedup.png),
 and [roofline](results/plots/roofline.png).
+The earlier experiment narrative is preserved in
+[V5 development history](docs/v5_development_history.md).
 
 V5-specific commands (submit from the repository root on Euler):
 

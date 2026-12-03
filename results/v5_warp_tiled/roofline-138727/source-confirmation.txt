@@ -1,0 +1,2 @@
+HEAD reported after profiling: 0ade198e4333bfc1987435b16b7c3cbb9bbcf459
+No tracked changes reported on Euler for src/cuda/v5_fused.cu, src/cuda/v5_tiled.cuh or Makefile.

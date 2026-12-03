@@ -21,7 +21,7 @@
 // The optional direct baseline uses warp distances and serial local insertion.
 // At most 128 queries (32 for the direct baseline) are processed per batch.
 // Partial lists occupy batch*ceil(N/chunk_size)*k distance/index pairs.
-// Tiled N=1,000,000, batch=128, k=10 uses about 2.47 MiB for partial lists
+// Tiled N=1,000,000, batch=128, k=10 uses about 2.39 MiB for partial lists
 // plus merge scratch, versus 488.28 MiB for that batch's dense FP32 matrix.
 // Hierarchical merging adds scratch for batch*ceil(chunks/32)*k pairs, and
 // reuses the original partial buffer for alternating levels.
