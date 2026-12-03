@@ -35,7 +35,9 @@ The log also prints a **tie-aware recall** (not written to the CSV): a returned 
 
 Each version links the same driver (`bench/bench.cpp`) against its own `search()`; `make vN` builds `build/bench_vN`. Latency is the median of `--repeat` timed calls after `--warmup` untimed ones. Because `search()` takes host pointers, GPU timings include copying the database to the device.
 
-**Correctness test** for v3 (random data, exact match against CPU brute force): `sbatch slurm/v3_test.sbatch`.
+**Correctness test** for v3 and v4 (random data, exact match against CPU brute force): `sbatch slurm/v3_test.sbatch`, `sbatch slurm/v4_test.sbatch`.
+
+**v4 kernel variants:** `make v4` uses the register-blocked tiled distance kernel. `make v4-simple` builds `build/bench_v4-simple` and `build/test_v4-simple` with the one-output-per-thread tiled kernel instead, labelled `v4-simple` in the CSV, so the two can be compared with the same scripts (`--export=ALL,VERSION=v4-simple`).
 
 **Roofline profiling** (Nsight Compute): `sbatch slurm/ncu.sbatch` profiles v3 (`--export=ALL,VERSION=v4,BATCH=1000` for others). It writes `results/ncu/<tag>_raw.csv` (commit it) and a `.ncu-rep` report for the Nsight Compute GUI (git-ignored), then runs `python3 scripts/roofline.py`, which turns every raw CSV into `results/roofline.csv`: arithmetic intensity, achieved GFLOP/s and GB/s, and % of the roof per kernel.
 
