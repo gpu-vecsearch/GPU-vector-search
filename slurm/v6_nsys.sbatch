@@ -22,6 +22,12 @@
 #
 # Submit from the repo root: sbatch slurm/v6_nsys.sbatch
 #   options: --export=ALL,VERSION=v6q,BATCHES="1 1000 10000",K=10  (VERSION: v6 or v6q)
+#
+# Warm calls: CALLS=3 traces three back-to-back search() calls instead of one
+# and also prints every CUDA API call and GPU operation in time order
+# (cuda_api_trace, cuda_gpu_trace), so call 1 (cold) can be compared with
+# calls 2-3 (warm, what bench.sbatch measures):
+#   sbatch --export=ALL,VERSION=v6q,BATCHES="1000 10000",CALLS=3 slurm/v6_nsys.sbatch
 set -euo pipefail
 : "${SLURM_JOB_ID:?Submit this script with sbatch}"
 cd "$SLURM_SUBMIT_DIR"
@@ -30,6 +36,11 @@ VERSION="${VERSION:-v6}"
 case "$VERSION" in v6|v6q) ;; *) echo "VERSION must be v6 or v6q" >&2; exit 2 ;; esac
 BATCHES="${BATCHES:-1 1000 10000}"
 K="${K:-10}"
+CALLS="${CALLS:-1}"
+REPORTS=cuda_gpu_kern_sum,cuda_gpu_mem_time_sum,cuda_gpu_mem_size_sum,cuda_api_sum
+if [ "$CALLS" -gt 1 ]; then
+    REPORTS="$REPORTS,cuda_api_trace,cuda_gpu_trace"
+fi
 
 module load nvidia/cuda   # nsys ships with the CUDA toolkit
 source slurm/require_gpu.sh   # stop if this is not the RTX 4000 Ada our results use
@@ -47,13 +58,13 @@ trap 'rm -rf "$WORK"' EXIT
 
 for b in $BATCHES; do
     echo
-    echo "================ $VERSION batch=$b k=$K: one search() call ================"
-    # --warmup 0 --repeat 1: exactly one search() call in the trace, so every
-    # row below belongs to that call. (CUDA context creation shows up only in
-    # the API table, not in the GPU tables.)
+    echo "================ $VERSION batch=$b k=$K: $CALLS search() call(s) ================"
+    # --warmup 0 --repeat $CALLS: exactly $CALLS search() calls in the trace, so
+    # every row below belongs to them. (CUDA context creation shows up only in
+    # the API tables, inside the first cudaMalloc.)
     nsys profile --trace=cuda --sample=none --cpuctxsw=none --force-overwrite=true \
         -o "$WORK/${VERSION}_b$b" \
-        ./build/bench_"$VERSION" --batch "$b" --k "$K" --warmup 0 --repeat 1 --no-csv
-    nsys stats --force-export=true --report cuda_gpu_kern_sum,cuda_gpu_mem_time_sum,cuda_gpu_mem_size_sum,cuda_api_sum \
+        ./build/bench_"$VERSION" --batch "$b" --k "$K" --warmup 0 --repeat "$CALLS" --no-csv
+    nsys stats --force-export=true --report "$REPORTS" \
         "$WORK/${VERSION}_b$b.nsys-rep"
 done
