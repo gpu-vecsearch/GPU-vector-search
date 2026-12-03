@@ -1,4 +1,4 @@
-.PHONY: v1 v2 v3 v4 v4-simple v5 v6 clean test-v3 test-v4 test-v4-simple data micro cublas
+.PHONY: v1 v2 v3 v4 v4-simple v5 v6 clean test-v3 test-v4 test-v4-simple test-v5 data micro cublas
 
 # ---------------------------------------------------------------------------
 # Toolchain
@@ -25,6 +25,7 @@ BENCH_SRC := bench/bench.cpp $(COMMON_SRC)
 BENCH_DEPS := $(BENCH_SRC) include/search.h include/fvecs.h include/recall.h include/timer.h
 TOPK_SRC := src/cuda/topk.cu
 CUDA_HEADERS := include/topk.cuh include/cuda_check.cuh
+V5_HEADERS := src/cuda/v5_tiled.cuh
 
 # `make vN` builds the benchmark binary build/bench_vN (plus tests, if any).
 # Each binary links bench.cpp with exactly one version's search().
@@ -61,8 +62,12 @@ $(BUILD)/bench_v4-simple: $(BENCH_DEPS) src/cuda/v4_tiled.cu $(TOPK_SRC) $(CUDA_
 	$(NVCC) $(NVCCFLAGS) $(CUDA_ARCH) $(CPPFLAGS) -DV4_SIMPLE_TILING -DBENCH_VERSION='"v4-simple"' -o $@ \
 		$(BENCH_SRC) src/cuda/v4_tiled.cu $(TOPK_SRC)
 
-$(BUILD)/bench_v5: $(BENCH_DEPS) src/cuda/v5_fused.cu | $(BUILD)
+$(BUILD)/bench_v5: $(BENCH_DEPS) src/cuda/v5_fused.cu $(V5_HEADERS) | $(BUILD)
 	$(NVCC) $(NVCCFLAGS) $(CUDA_ARCH) $(CPPFLAGS) -DBENCH_VERSION='"v5"' -o $@ \
+		$(BENCH_SRC) src/cuda/v5_fused.cu
+
+$(BUILD)/bench_v5_direct: $(BENCH_DEPS) src/cuda/v5_fused.cu $(V5_HEADERS) | $(BUILD)
+	$(NVCC) $(NVCCFLAGS) $(CUDA_ARCH) $(CPPFLAGS) -DV5_DIRECT_DISTANCE -DBENCH_VERSION='"v5-direct"' -o $@ \
 		$(BENCH_SRC) src/cuda/v5_fused.cu
 
 $(BUILD)/bench_v6: $(BENCH_DEPS) src/cuda/v6_wmma.cu | $(BUILD)
@@ -70,6 +75,9 @@ $(BUILD)/bench_v6: $(BENCH_DEPS) src/cuda/v6_wmma.cu | $(BUILD)
 		$(BENCH_SRC) src/cuda/v6_wmma.cu
 
 # --- Tests -----------------------------------------------------------------
+$(BUILD)/v5_gpu_check: tests/v5_gpu_check.cu | $(BUILD)
+	$(NVCC) $(NVCCFLAGS) $(CUDA_ARCH) -o $@ $<
+
 $(BUILD)/test_v3: tests/test_search.cpp src/cuda/v3_naive.cu $(TOPK_SRC) $(CUDA_HEADERS) include/search.h | $(BUILD)
 	$(NVCC) $(NVCCFLAGS) $(CUDA_ARCH) $(CPPFLAGS) -o $@ \
 		tests/test_search.cpp src/cuda/v3_naive.cu $(TOPK_SRC)
@@ -90,6 +98,19 @@ $(BUILD)/test_v4-simple: tests/test_search.cpp src/cuda/v4_tiled.cu $(TOPK_SRC) 
 
 test-v4-simple: $(BUILD)/test_v4-simple
 	./$(BUILD)/test_v4-simple
+
+$(BUILD)/test_v5: tests/v5_correctness.cpp src/cuda/v5_fused.cu $(V5_HEADERS) include/search.h | $(BUILD)
+	$(NVCC) $(NVCCFLAGS) $(CUDA_ARCH) $(CPPFLAGS) -o $@ \
+		tests/v5_correctness.cpp src/cuda/v5_fused.cu
+
+$(BUILD)/test_v5_shared: tests/test_search.cpp src/cuda/v5_fused.cu $(V5_HEADERS) include/search.h | $(BUILD)
+	$(NVCC) $(NVCCFLAGS) $(CUDA_ARCH) $(CPPFLAGS) -o $@ \
+		tests/test_search.cpp src/cuda/v5_fused.cu
+
+# Run only inside an authorized GPU compute allocation.
+test-v5: $(BUILD)/test_v5 $(BUILD)/test_v5_shared
+	./$(BUILD)/test_v5
+	./$(BUILD)/test_v5_shared 10000 8 128 10
 
 # --- Reference measurements (not versions) ---------------------------------
 # Roofline ceilings you can actually reach, and the cuBLAS GEMM baseline.

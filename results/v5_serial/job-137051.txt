@@ -1,0 +1,65 @@
+job=137051 host=euler03.engr.wisc.edu
+commit=83b27a946c7102b2c5c58a3582987da4ff5a8f8c
+version=v5 label=v5-serial batches=1 10 100 1000 10000 k=10 100 repeat=5
+cuda_module=nvidia/cuda/13.0.0 CUDA_VISIBLE_DEVICES=0
+Tracked working-tree changes at build time:
+name, uuid, driver_version, memory.total [MiB]
+NVIDIA RTX 4000 Ada Generation, GPU-a5eb5ef0-7c50-1520-d1f6-14bb761578c3, 580.159.04, 20475 MiB
+nvcc: NVIDIA (R) Cuda compiler driver
+Copyright (c) 2005-2025 NVIDIA Corporation
+Built on Wed_Jul_16_07:30:01_PM_PDT_2025
+Cuda compilation tools, release 13.0, V13.0.48
+Build cuda_13.0.r13.0/compiler.36260728_0
+mkdir -p build
+nvcc -O3 -std=c++17 -lineinfo -gencode arch=compute_80,code=sm_80 -gencode arch=compute_86,code=sm_86 -gencode arch=compute_89,code=[sm_89,compute_89] -Iinclude -DBENCH_VERSION='"v5"' -o build/bench_v5 \
+	bench/bench.cpp src/common/fvecs.cpp src/common/recall.cpp src/common/timer.cpp src/cuda/v5_fused.cu
+[v5-serial] N=1000000 d=128 batch=1 k=10  (loaded in 158 ms)
+  latency ms: median 32.763  min 32.754  max 32.786  (5 runs)
+  throughput: 30.5 queries/s   recall@10: 1.0000
+  tie-aware recall@10: 1.0000  (misses 0: 0 tied with k-th true distance, 0 farther, 0 invalid/duplicate ids)
+  appended to results/v5_serial/benchmark.csv
+[v5-serial] N=1000000 d=128 batch=10 k=10  (loaded in 158 ms)
+  latency ms: median 45.401  min 45.297  max 45.469  (5 runs)
+  throughput: 220.3 queries/s   recall@10: 1.0000
+  tie-aware recall@10: 1.0000  (misses 0: 0 tied with k-th true distance, 0 farther, 0 invalid/duplicate ids)
+  appended to results/v5_serial/benchmark.csv
+[v5-serial] N=1000000 d=128 batch=100 k=10  (loaded in 157 ms)
+  latency ms: median 181.352  min 178.854  max 184.106  (5 runs)
+  throughput: 551.4 queries/s   recall@10: 0.9990
+  tie-aware recall@10: 1.0000  (misses 1: 1 tied with k-th true distance, 0 farther, 0 invalid/duplicate ids)
+  appended to results/v5_serial/benchmark.csv
+[v5-serial] N=1000000 d=128 batch=1000 k=10  (loaded in 158 ms)
+  latency ms: median 1521.675  min 1516.965  max 1525.950  (5 runs)
+  throughput: 657.2 queries/s   recall@10: 0.9994
+  tie-aware recall@10: 1.0000  (misses 6: 6 tied with k-th true distance, 0 farther, 0 invalid/duplicate ids)
+  appended to results/v5_serial/benchmark.csv
+[v5-serial] N=1000000 d=128 batch=10000 k=10  (loaded in 162 ms)
+  latency ms: median 14959.173  min 14894.361  max 14972.864  (5 runs)
+  throughput: 668.5 queries/s   recall@10: 0.9994
+  tie-aware recall@10: 1.0000  (misses 56: 56 tied with k-th true distance, 0 farther, 0 invalid/duplicate ids)
+  appended to results/v5_serial/benchmark.csv
+[v5-serial] N=1000000 d=128 batch=1 k=100  (loaded in 158 ms)
+  latency ms: median 42.255  min 42.186  max 42.274  (5 runs)
+  throughput: 23.7 queries/s   recall@100: 1.0000
+  tie-aware recall@100: 1.0000  (misses 0: 0 tied with k-th true distance, 0 farther, 0 invalid/duplicate ids)
+  appended to results/v5_serial/benchmark.csv
+[v5-serial] N=1000000 d=128 batch=10 k=100  (loaded in 158 ms)
+  latency ms: median 62.455  min 62.451  max 62.530  (5 runs)
+  throughput: 160.1 queries/s   recall@100: 1.0000
+  tie-aware recall@100: 1.0000  (misses 0: 0 tied with k-th true distance, 0 farther, 0 invalid/duplicate ids)
+  appended to results/v5_serial/benchmark.csv
+[v5-serial] N=1000000 d=128 batch=100 k=100  (loaded in 158 ms)
+  latency ms: median 267.736  min 267.619  max 267.797  (5 runs)
+  throughput: 373.5 queries/s   recall@100: 1.0000
+  tie-aware recall@100: 1.0000  (misses 0: 0 tied with k-th true distance, 0 farther, 0 invalid/duplicate ids)
+  appended to results/v5_serial/benchmark.csv
+[v5-serial] N=1000000 d=128 batch=1000 k=100  (loaded in 159 ms)
+  latency ms: median 2289.019  min 2288.725  max 2289.218  (5 runs)
+  throughput: 436.9 queries/s   recall@100: 0.9999
+  tie-aware recall@100: 1.0000  (misses 12: 12 tied with k-th true distance, 0 farther, 0 invalid/duplicate ids)
+  appended to results/v5_serial/benchmark.csv
+[v5-serial] N=1000000 d=128 batch=10000 k=100  (loaded in 162 ms)
+  latency ms: median 22503.222  min 22490.496  max 22516.133  (5 runs)
+  throughput: 444.4 queries/s   recall@100: 0.9999
+  tie-aware recall@100: 1.0000  (misses 111: 111 tied with k-th true distance, 0 farther, 0 invalid/duplicate ids)
+  appended to results/v5_serial/benchmark.csv

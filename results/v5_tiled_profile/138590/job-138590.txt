@@ -1,0 +1,39 @@
+job=138590 host=euler03.engr.wisc.edu commit=83bb2e95b586da424c0f402f7e4f790e5b39eea2
+CUDA_VISIBLE_DEVICES=0
+mkdir -p build
+nvcc -O3 -std=c++17 -lineinfo -gencode arch=compute_80,code=sm_80 -gencode arch=compute_86,code=sm_86 -gencode arch=compute_89,code=[sm_89,compute_89] -o build/v5_gpu_check tests/v5_gpu_check.cu
+Diagnostic profiling model=either-ada (not benchmark results)
+CUDA-visible device count=1
+CUDA device=0 name=NVIDIA RTX 4000 SFF Ada Generation compute_cap=8.9 memory_bytes=20989804544 pci_bus_id=0000:E1:00.0
+CUDA device UUID=GPU-f881998d-2e67-780b-60df-56138b9d5184
+GPU check ok: CUDA confirms the required model
+nvcc: NVIDIA (R) Cuda compiler driver
+Copyright (c) 2005-2025 NVIDIA Corporation
+Built on Wed_Jul_16_07:30:01_PM_PDT_2025
+Cuda compilation tools, release 13.0, V13.0.48
+Build cuda_13.0.r13.0/compiler.36260728_0
+/opt/apps/cuda/x86_64/13.0.0/default/bin/ncu
+NVIDIA (R) Nsight Compute Command Line Profiler
+Copyright (c) 2018-2025 NVIDIA Corporation
+Version 2025.3.0.0 (build 36273991) (public-release)
+SIFT1M already present and verified in /srv/home/dsharma45/GPU-vector-search/data/sift
+mkdir -p build
+nvcc -O3 -std=c++17 -lineinfo -gencode arch=compute_80,code=sm_80 -gencode arch=compute_86,code=sm_86 -gencode arch=compute_89,code=[sm_89,compute_89] -Iinclude -DBENCH_VERSION='"v5"' -o build/bench_v5 \
+	bench/bench.cpp src/common/fvecs.cpp src/common/recall.cpp src/common/timer.cpp src/cuda/v5_fused.cu
+=== all-launch time, traffic, throughput and occupancy counters ===
+[v5] N=1000000 d=128 batch=1000 k=10  (loaded in 193 ms)
+  latency ms: median 13149.727  min 13149.727  max 13149.727  (1 runs)
+  throughput: 76.0 queries/s   recall@10: 0.9994
+  tie-aware recall@10: 1.0000  (misses 6: 6 tied with k-th true distance, 0 farther, 0 invalid/duplicate ids)
+=== full analysis of the first tiled fusion launch ===
+==PROF== Connected to process 380990 (/srv/home/dsharma45/GPU-vector-search/build/bench_v5)
+==PROF== Profiling "v5_tiled_chunks": 0%
+==WARNING== Launching the workload is taking more time than expected. If this continues to hang, terminate the profile and re-try by profiling the range of all related launches using '--replay-mode range'. See https://docs.nvidia.com/nsight-compute/ProfilingGuide/index.html#replay for more details.
+....50%....100% - 43 passes
+[v5] N=1000000 d=128 batch=1000 k=10  (loaded in 197 ms)
+  latency ms: median 24205.203  min 24205.203  max 24205.203  (1 runs)
+  throughput: 41.3 queries/s   recall@10: 0.9994
+  tie-aware recall@10: 1.0000  (misses 6: 6 tied with k-th true distance, 0 farther, 0 invalid/duplicate ids)
+==PROF== Disconnected from process 380990
+==PROF== Report: /srv/home/dsharma45/GPU-vector-search/results/v5_tiled_profile/138590/tiled.ncu-rep
+PASS: profile captured in results/v5_tiled_profile/138590

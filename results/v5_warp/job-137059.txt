@@ -1,0 +1,65 @@
+job=137059 host=euler03.engr.wisc.edu
+commit=c9e1917ddb6498f6bdd7b275013dcc623d35da02
+version=v5 label=v5-warp batches=1 10 100 1000 10000 k=10 100 repeat=5
+cuda_module=nvidia/cuda/13.0.0 CUDA_VISIBLE_DEVICES=0
+Tracked working-tree changes at build time:
+name, uuid, driver_version, memory.total [MiB]
+NVIDIA RTX 4000 Ada Generation, GPU-a5eb5ef0-7c50-1520-d1f6-14bb761578c3, 580.159.04, 20475 MiB
+nvcc: NVIDIA (R) Cuda compiler driver
+Copyright (c) 2005-2025 NVIDIA Corporation
+Built on Wed_Jul_16_07:30:01_PM_PDT_2025
+Cuda compilation tools, release 13.0, V13.0.48
+Build cuda_13.0.r13.0/compiler.36260728_0
+mkdir -p build
+nvcc -O3 -std=c++17 -lineinfo -gencode arch=compute_80,code=sm_80 -gencode arch=compute_86,code=sm_86 -gencode arch=compute_89,code=[sm_89,compute_89] -Iinclude -DBENCH_VERSION='"v5"' -o build/bench_v5 \
+	bench/bench.cpp src/common/fvecs.cpp src/common/recall.cpp src/common/timer.cpp src/cuda/v5_fused.cu
+[v5-warp] N=1000000 d=128 batch=1 k=10  (loaded in 158 ms)
+  latency ms: median 31.860  min 31.814  max 31.887  (5 runs)
+  throughput: 31.4 queries/s   recall@10: 1.0000
+  tie-aware recall@10: 1.0000  (misses 0: 0 tied with k-th true distance, 0 farther, 0 invalid/duplicate ids)
+  appended to results/v5_warp/benchmark.csv
+[v5-warp] N=1000000 d=128 batch=10 k=10  (loaded in 158 ms)
+  latency ms: median 43.998  min 43.987  max 44.166  (5 runs)
+  throughput: 227.3 queries/s   recall@10: 1.0000
+  tie-aware recall@10: 1.0000  (misses 0: 0 tied with k-th true distance, 0 farther, 0 invalid/duplicate ids)
+  appended to results/v5_warp/benchmark.csv
+[v5-warp] N=1000000 d=128 batch=100 k=10  (loaded in 159 ms)
+  latency ms: median 177.003  min 176.371  max 177.955  (5 runs)
+  throughput: 565.0 queries/s   recall@10: 0.9990
+  tie-aware recall@10: 1.0000  (misses 1: 1 tied with k-th true distance, 0 farther, 0 invalid/duplicate ids)
+  appended to results/v5_warp/benchmark.csv
+[v5-warp] N=1000000 d=128 batch=1000 k=10  (loaded in 160 ms)
+  latency ms: median 1488.250  min 1483.252  max 1489.720  (5 runs)
+  throughput: 671.9 queries/s   recall@10: 0.9994
+  tie-aware recall@10: 1.0000  (misses 6: 6 tied with k-th true distance, 0 farther, 0 invalid/duplicate ids)
+  appended to results/v5_warp/benchmark.csv
+[v5-warp] N=1000000 d=128 batch=10000 k=10  (loaded in 166 ms)
+  latency ms: median 14584.899  min 14544.163  max 14592.095  (5 runs)
+  throughput: 685.6 queries/s   recall@10: 0.9994
+  tie-aware recall@10: 1.0000  (misses 56: 56 tied with k-th true distance, 0 farther, 0 invalid/duplicate ids)
+  appended to results/v5_warp/benchmark.csv
+[v5-warp] N=1000000 d=128 batch=1 k=100  (loaded in 160 ms)
+  latency ms: median 32.182  min 32.151  max 32.209  (5 runs)
+  throughput: 31.1 queries/s   recall@100: 1.0000
+  tie-aware recall@100: 1.0000  (misses 0: 0 tied with k-th true distance, 0 farther, 0 invalid/duplicate ids)
+  appended to results/v5_warp/benchmark.csv
+[v5-warp] N=1000000 d=128 batch=10 k=100  (loaded in 159 ms)
+  latency ms: median 49.160  min 49.140  max 49.210  (5 runs)
+  throughput: 203.4 queries/s   recall@100: 1.0000
+  tie-aware recall@100: 1.0000  (misses 0: 0 tied with k-th true distance, 0 farther, 0 invalid/duplicate ids)
+  appended to results/v5_warp/benchmark.csv
+[v5-warp] N=1000000 d=128 batch=100 k=100  (loaded in 160 ms)
+  latency ms: median 213.889  min 213.790  max 214.000  (5 runs)
+  throughput: 467.5 queries/s   recall@100: 1.0000
+  tie-aware recall@100: 1.0000  (misses 0: 0 tied with k-th true distance, 0 farther, 0 invalid/duplicate ids)
+  appended to results/v5_warp/benchmark.csv
+[v5-warp] N=1000000 d=128 batch=1000 k=100  (loaded in 160 ms)
+  latency ms: median 1855.189  min 1855.116  max 1855.467  (5 runs)
+  throughput: 539.0 queries/s   recall@100: 0.9999
+  tie-aware recall@100: 1.0000  (misses 12: 12 tied with k-th true distance, 0 farther, 0 invalid/duplicate ids)
+  appended to results/v5_warp/benchmark.csv
+[v5-warp] N=1000000 d=128 batch=10000 k=100  (loaded in 163 ms)
+  latency ms: median 18507.290  min 18440.319  max 18524.643  (5 runs)
+  throughput: 540.3 queries/s   recall@100: 0.9999
+  tie-aware recall@100: 1.0000  (misses 111: 111 tied with k-th true distance, 0 farther, 0 invalid/duplicate ids)
+  appended to results/v5_warp/benchmark.csv
