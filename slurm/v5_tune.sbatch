@@ -12,8 +12,8 @@
 
 # Tuning trial for the tiled V5 chunk length and register cap. Runs the
 # correctness suite under several chunk lengths, then times unchanged V4 and
-# V5 variants in this one allocation. Full-size Ada only: an SFF allocation
-# stops before anything runs. Results go to results/v5_tune/<job>/ and never
+# V5 variants in this one allocation. Correctness runs on either Ada model;
+# timings run only on full-size Ada (SFF prints BENCHMARKS SKIPPED). Results go to results/v5_tune/<job>/ and never
 # touch results/benchmark.csv. Not a substitute for v5_tiled_check.sbatch
 # (sanitizers) on the configuration finally chosen.
 # Submit from the repository root with sbatch; never run on a login node.
@@ -29,7 +29,7 @@ module load nvidia/cuda/13.0.0
 echo "job=$SLURM_JOB_ID host=$(hostname) commit=$(git rev-parse HEAD)"
 git status --short --untracked-files=no
 make -B build/v5_gpu_check
-./build/v5_gpu_check "NVIDIA RTX 4000 Ada Generation"
+./build/v5_gpu_check either-ada
 nvidia-smi --query-gpu=name,uuid,driver_version,memory.total --format=csv
 nvcc --version | tail -n 2
 VERIFY_ONLY=1 bash scripts/get_sift1m.sh
@@ -47,6 +47,20 @@ done
 echo "=== correctness: -DV5_MIN_BLOCKS=2 ==="
 make -B build/test_v5 NVCCFLAGS="$MB2_FLAGS"
 ./build/test_v5
+echo "PASS: correctness under all tuning configurations"
+
+# Timings only on full-size Ada. Exit 3 is a known model mismatch (SFF);
+# any other failure is a real error.
+if ./build/v5_gpu_check "NVIDIA RTX 4000 Ada Generation"; then
+    echo "Full-size Ada confirmed: continuing to tuning benchmarks"
+else
+    gpu_status=$?
+    if [[ "$gpu_status" -ne 3 ]]; then
+        exit "$gpu_status"
+    fi
+    echo "BENCHMARKS SKIPPED: correctness passed on SFF; full-size Ada required for timings."
+    exit 0
+fi
 
 echo "=== build benchmark binaries ==="
 make -B build/bench_v4
