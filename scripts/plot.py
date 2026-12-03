@@ -11,10 +11,8 @@ and any old copy of it is deleted so stale plots never outlive their data):
   scaling.png     v2 OpenMP speedup vs threads, from benchmark.csv rows labelled
                   v2-t<threads>  (bench_v2 --version v2-t8 with OMP_NUM_THREADS=8)
   gemm.png        cuBLAS GEMM GFLOP/s vs batch, FP32 and FP16 (results/cublas_gemm.csv)
-  v4_variants.png queries/s vs batch for the three v4 distance kernels
+  v4_variants.png queries/s vs batch for v3 and the three v4 distance kernels
                   (v4-simple, v4-4x4, v4) from benchmark.csv
-  v4_variants_roofline.png  the same three kernels on the roofline. roofline.png
-                  leaves the two earlier v4 kernels out and shows only the final v4
 
 When the same (label, batch, k) appears more than once in a CSV, the last row wins,
 so re-running a benchmark replaces its point.
@@ -290,14 +288,7 @@ def kernel_label(version, kernel):
     return "%s %s" % (version, KERNEL_NAMES.get(base, re.sub(r"_kernel$", "", base)))
 
 
-def plot_roofline(rows, micro, out, versions=None, filename="roofline.png",
-                  title="Roofline: where each kernel sits"):
-    """versions: labels to plot. By default every version except the earlier v4
-    kernels in VARIANTS, which get their own figure (v4_variants_roofline.png)."""
-    if versions is None:
-        rows = [r for r in rows if r["version"] not in VARIANTS]
-    else:
-        rows = [r for r in rows if r["version"] in versions]
+def plot_roofline(rows, micro, out):
     setup = [r for r in rows if re.sub(r"<.*>$", "", r["kernel"]) in SETUP_KERNELS]
     if setup:
         print("roofline: setup kernels not plotted: %s"
@@ -336,7 +327,7 @@ def plot_roofline(rows, micro, out, versions=None, filename="roofline.png",
 
     fig, ax = plt.subplots(figsize=(8, 5.2))
     fig.subplots_adjust(top=0.85)
-    style(fig, ax, title,
+    style(fig, ax, "Roofline: where each kernel sits",
           "Achieved FP32 GFLOP/s vs. arithmetic intensity (DRAM). Roof and points from the same "
           "Nsight Compute run, at profiling clocks%s." % (", " + pts[0]["device"].replace("NVIDIA ", "")
                                                           if pts[0].get("device") else ""))
@@ -399,7 +390,7 @@ def plot_roofline(rows, micro, out, versions=None, filename="roofline.png",
     place_point_labels(fig, ax, labels)
     if len(handles) >= 2:
         legend(ax, handles, loc="lower right")
-    save(fig, os.path.join(out, filename))
+    save(fig, os.path.join(out, "roofline.png"))
 
 
 def plot_scaling(rows, k, batch, out):
@@ -475,17 +466,18 @@ def plot_gemm(rows, out):
 
 
 def plot_v4_variants(rows, k, out):
-    """Throughput of the three v4 distance kernels. v4 keeps its color from every
-    other figure; the earlier v4 kernels are drawn in recessive ink with their own
-    dash and marker, and every line is in the legend."""
-    series = [(label,) + VARIANTS[label] for label in ("v4-simple", "v4-4x4")]
+    """Throughput of the three v4 distance kernels, with v3 as the starting point.
+    v3 and v4 keep their colors from every other figure; the earlier v4 kernels are
+    drawn in recessive ink with their own dash and marker, and every line is labelled."""
+    series = [("v3", "v3 naive", SERIES[SLOT["v3"]], "-", "o")]
+    series += [(label,) + VARIANTS[label] for label in ("v4-simple", "v4-4x4")]
     series += [("v4", "v4 8x8, float4, double buffer", SERIES[SLOT["v4"]], "-", "o")]
     points = {}
     for r in rows:
         if int(r["k"]) == k and r["version"] in {s[0] for s in series}:
             points.setdefault(r["version"], {})[int(r["batch"])] = float(r["throughput_qps"])
     if sum(1 for s in series if s[0] in points) < 2:
-        print("v4_variants: fewer than two of v4-simple/v4-4x4/v4 in benchmark.csv, skipped")
+        print("v4_variants: fewer than two of v3/v4-simple/v4-4x4/v4 in benchmark.csv, skipped")
         return
 
     fig, ax = plt.subplots(figsize=(8, 5))
@@ -520,8 +512,7 @@ def plot_v4_variants(rows, k, out):
     save(fig, os.path.join(out, "v4_variants.png"))
 
 
-FIGURES = ("throughput.png", "roofline.png", "scaling.png", "gemm.png", "v4_variants.png",
-           "v4_variants_roofline.png")
+FIGURES = ("throughput.png", "roofline.png", "scaling.png", "gemm.png", "v4_variants.png")
 
 
 def main():
@@ -542,14 +533,11 @@ def main():
 
     bench = read_csv(os.path.join(args.results, "benchmark.csv"))
     plot_throughput(bench, args.k, out)
-    roof = read_csv(os.path.join(args.results, "roofline.csv"))
-    micro = read_csv(os.path.join(args.results, "micro.csv"))
-    plot_roofline(roof, micro, out)
+    plot_roofline(read_csv(os.path.join(args.results, "roofline.csv")),
+                  read_csv(os.path.join(args.results, "micro.csv")), out)
     plot_scaling(bench, args.k, args.scaling_batch, out)
     plot_gemm(read_csv(os.path.join(args.results, "cublas_gemm.csv")), out)
     plot_v4_variants(bench, args.k, out)
-    plot_roofline(roof, micro, out, versions={"v4"} | set(VARIANTS),
-                  filename="v4_variants_roofline.png", title="v4 distance kernels on the roofline")
 
 
 if __name__ == "__main__":
