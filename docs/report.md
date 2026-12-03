@@ -480,8 +480,6 @@ uninstrumented five-run benchmark medians above. Profile and benchmark used
 the same GPU model but different physical cards and clock conditions.
 Raw counters, log, source confirmation and reproducible summary are archived in
 [`results/v5_warp_tiled/roofline-138727/`](../results/v5_warp_tiled/roofline-138727/).
-Historical experiment details remain in
-[`v5_development_history.md`](v5_development_history.md).
 
 ### Reproducing
 

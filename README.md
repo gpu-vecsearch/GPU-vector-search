@@ -92,8 +92,6 @@ See the [V5 report section](docs/report.md#v5-fused-cuda-top-k),
 Figures: [throughput](results/plots/throughput.png),
 [warp-merge speedup](results/plots/v5_merge_speedup.png),
 and [roofline](results/plots/roofline.png).
-The earlier experiment narrative is preserved in
-[V5 development history](docs/v5_development_history.md).
 
 V5-specific commands (submit from the repository root on Euler):
 
