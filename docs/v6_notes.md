@@ -132,3 +132,9 @@ Compared with main's V4 (8x8) and V5 at B=10000 (721 and 651 ms), v6f is about 4
 **ncu details for `fused_topk_kernel`** (same report, B=1000). It is **latency-bound**: compute throughput (32%) and memory throughput (43% L1, 5% DRAM) are both well below peak. Issued IPC is 1.29 of a possible 4 (issue slots 32% busy), with 12.3 cycles between a warp's instructions. Occupancy is 2 blocks (16 warps) per SM, 33%. Registers (126 per thread) and shared memory (33.8 KB) each limit it to 2 blocks. ncu estimates up to 57% speedup from more occupancy. The busiest pipe is ALU (24%), which is integer and logic work: the top-k comparisons, ballots and index arithmetic. Neither the Tensor Cores nor DRAM are the limit.
 
 Options not taken (deadline): reach 3+ blocks/SM with a smaller query tile (BM=32 halves `s_c` and the per-warp lists); double-buffer the K-slice loads (`cp.async`) so the GEMM overlaps the top-k scan; or use `mma.sync` PTX with a known fragment layout so distances and the threshold test stay in registers without staging through shared memory. Each changes the kernel's structure; none is a one-line fix.
+
+## 2026-12-04: merged main re-tested
+
+Job 139757 (euler01, regular RTX 4000 Ada) ran `slurm/v6_test.sbatch` with `VERSION=v6f` on `main` after PR #12 was merged: all `test_v6f` cases ALL PASS (exact match), SIFT1M batch 1000 median 44.8 ms, recall@10 0.9994, tie-aware 1.0000.
+
+Report review (PR #13) found one more cost in the unfused builds: `pick_chunk` rounds the chunk up to BM = 64 rows, so at B = 1 `v6`/`v6q` allocate and free a 256 MB distance buffer per call (v4 allocates 4 MB). At ~17 ms/GB that is ~4.4 ms per warm call, which matches most of the ~5 ms gap between `v6`/`v6q` and `v6f` at B = 1. Not changed, so the measured v6 numbers stay valid.

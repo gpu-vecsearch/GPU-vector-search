@@ -567,7 +567,7 @@ v6 computes the dot products Q·Xᵀ on Tensor Cores, with the WMMA API, FP16 in
 | `v6q` | Launch order: query tiles vary fastest, so the database is read from L2 instead of DRAM | 619.2 ms |
 | `v6f` | Top-k inside the distance kernel: the distance matrix is never written | 141.8 ms |
 
-`v6` alone is no faster than the tuned v4 (147.1 vs 150.0 ms at B = 1,000). The baselines predicted this result: a kernel that writes the 4 GB distance matrix is limited by DRAM, not by arithmetic. `v6f` removes the matrix and is 5.1× faster than both `v6` and v4 at B = 10,000. It is also 2.5× faster than FAISS end-to-end, and its tie-aware recall is 1.0 at every batch size. On SIFT1M the FP16 inputs are exact, so v6 returns the same distances as the FP32 versions.
+`v6` alone is no faster than the tuned v4 (150.0 vs 147.1 ms at B = 1,000). The baselines predicted this result: a kernel that writes the 4 GB distance matrix is limited by DRAM, not by arithmetic. `v6f` removes the matrix and is 5.1× faster than both `v6` and v4 at B = 10,000. It is also 2.5× faster than FAISS end-to-end, and its tie-aware recall is 1.0 at every batch size. On SIFT1M the FP16 inputs are exact, so v6 returns the same distances as the FP32 versions.
 
 Code: [`src/cuda/v6_wmma.cu`](../src/cuda/v6_wmma.cu) (all three builds, selected by `-DV6_QUERY_MAJOR` and `-DV6_FUSED`), [`src/cuda/topk.cu`](../src/cuda/topk.cu) (shared), test [`tests/test_search.cpp`](../tests/test_search.cpp). Working notes with all job numbers are in [`docs/v6_notes.md`](v6_notes.md).
 
@@ -577,11 +577,11 @@ Code: [`src/cuda/v6_wmma.cu`](../src/cuda/v6_wmma.cu) (all three builds, selecte
 
 **The first measurement was 2× too high.** The throughput kernel first wrote only element 0 of each accumulator to memory. On sm_89 one 16 × 16 × 16 `mma_sync` compiles to two `HMMA.16816` instructions, and element 0 comes from the first one. The compiler removed the second instruction because its result was never used, but the FLOP formula still counted it. An Nsight Compute count of HMMA instructions showed half the expected number (786,432 instead of 1,572,864). The kernel now sums every accumulator element, and the count matches. The same count confirmed 4,096 FLOP per HMMA instruction, which `scripts/roofline.py` uses to count Tensor Core FLOPs.
 
-Nsight Compute's tensor peak is 147.4 TFLOP/s (24 HMMA per clock at the 1.5 GHz profiling clock), about 2× our measured rate per clock. We could not find the cause. One possibility is that FP32 accumulation runs at half the FP16-accumulation rate on this GPU, but we did not test this. At the profiling clock our measured rate is 73.7 TFLOP/s, and we compare profiled v6 kernels with that value.
+Nsight Compute's tensor peak is 147.4 TFLOP/s (24 HMMA instructions per clock for the whole GPU, at the 1.5 GHz profiling clock), about 2× our measured rate per clock. We could not find the cause. One possibility is that FP32 accumulation runs at half the FP16-accumulation rate on this GPU, but we did not test this. Scaled to the profiling clock, our measured rate is 73.7 TFLOP/s (1,024 FLOP per clock per SM × 48 SMs × 1.5 GHz, assuming that the rate scales linearly with the clock). We compare profiled v6 kernels with that value.
 
 ### Design
 
-**FP16 copies.** Each `search()` call copies the FP32 database and queries to the GPU and converts them to FP16 (`to_half_padded_kernel`). The conversion pads the dimension to a multiple of 16 and the row counts to multiples of the block tile, so the GEMM loads need no bounds checks. The norms ‖x‖² and ‖q‖² come from the FP32 data with v4's `row_norms_kernel`.
+**FP16 copies.** Each `search()` call copies the FP32 database and queries to the GPU and converts them to FP16 (`to_half_padded_kernel`). The conversion pads the dimension to a multiple of 16 and the row counts to multiples of the block tile, so the GEMM loads need no bounds checks. The norms ‖x‖² and ‖q‖² come from the FP32 data, with a copy of v4's `row_norms_kernel`.
 
 **Exactness.** FP16 represents every integer up to 2,048 exactly. SIFT components are integers from 0 to 255, so the FP16 copies are exact, and every product and partial sum is an integer below 2²⁴, which FP32 accumulation holds exactly. v6 therefore gives bit-identical distances to v4 on SIFT1M. For general float data, FP16 rounding (11-bit significand) can reorder near neighbors. FAISS computes in FP32, so the comparison with FAISS is like-for-like only for integer data of this size.
 
@@ -593,16 +593,16 @@ Nsight Compute's tensor peak is 147.4 TFLOP/s (24 HMMA per clock at the 1.5 GHz 
 
 **`v6f`: top-k inside the distance kernel (`fused_topk_kernel`, k ≤ 32).**
 
-1. Each block owns one 64-query tile and a contiguous segment of database tiles. The grid is query-tile-fastest, as in `v6q`. The number of segments gives about 16 blocks per SM: 48 segments at B = 1,000 and 5 at B = 10,000.
-2. For each database tile in its segment, the block runs `tile_dots`. Each warp then scans 8 rows of the 64 × 128 distance buffer. Each lane tests 4 distances against the row's current k-th best distance.
-3. Each row's sorted top-k list stays in registers: lane j holds slot j. `__ballot_sync` collects the candidates that beat the k-th entry. Each candidate is inserted at the position that `__popc` gives, and the larger entries shift up one lane with `__shfl_up_sync`.
+1. Each block owns one 64-query tile and a contiguous segment of database tiles. The grid is query-tile-fastest, as in `v6q`. The number of segments is chosen to give about 8 waves of 2 resident blocks per SM (768 blocks): 48 segments at B = 1,000 and 5 at B = 10,000.
+2. For each database tile in its segment, the block runs `tile_dots`. Each warp then scans 8 rows of the 64 × 128 output buffer. Each lane computes 4 distances from it and tests them against the row's current k-th best distance.
+3. Each row's sorted top-k list stays in registers: lane j holds slot j. A first `__ballot_sync` finds the candidates that beat the k-th entry. The warp inserts them one at a time. For each candidate, a second ballot over the list slots finds the slots that are better than the candidate, and `__popc` of it gives the position. The larger entries shift up one lane with `__shfl_up_sync`, and the warp reads the new k-th distance before the next candidate.
 4. At the end, each block writes its rows' lists to a partial buffer of size B × (segments × k). `topk_rows_device` selects the final k from it, and `gather_kernel` maps the selected columns back to database indices.
 
 The order is (distance, then index), the same as in `topk.cu`. Segments are in index order and each list is sorted, so a smaller column means a smaller index among equal distances. Thus the merge returns the same tie order as the unfused builds. For k > 32 `v6f` uses the `v6q` path. The partial buffer at B = 10,000 and k = 10 is 4 MB, against a 17 GB distance chunk buffer for `v6` and `v6q`.
 
 ### Correctness
 
-**Unit test.** `tests/test_search.cpp` passes for all three builds, with exact matches of indices and distances, including tie order. It covers d = 7 and 16, database sizes that are not a multiple of the tile, small batches, and N = 200,000 with B = 128. `v6f` also runs cases that go through the fused kernel and its edge conditions (jobs 139285 and 139757):
+**Unit test.** `tests/test_search.cpp` passes for all three builds (jobs 139286 and 139287 for `v6` and `v6q` after the last change to the shared tile code), with exact matches of indices and distances, including tie order. It covers d = 7 and 16, database sizes that are not a multiple of the tile, small batches, and N = 200,000 with B = 128. `v6f` also runs cases that go through the fused kernel and its edge conditions (job 139285, and again on the merged `main` in job 139757):
 
 | Case | What it tests |
 | --- | --- |
@@ -612,9 +612,9 @@ The order is (distance, then index), the same as in `topk.cu`. Segments are in i
 | N = 300,000, B = 1,000, d = 128, k = 32 | The largest fused k |
 | k = 37, 64, 100 (built-in cases) | The fallback to the `v6q` path |
 
-**SIFT1M.** recall@10 is identical to v3's and v4's for all three builds: 1.0000 for 1 and 10 queries, 0.9990 for 100, and 0.9994 for 1,000 and 10,000. The tie-aware recall is 1.0000 everywhere: every miss is at exactly the 10th true distance.
+**SIFT1M.** recall@10 is identical to v3's and v4's for all three builds: 1.0000 for 1 and 10 queries, 0.9990 for 100, and 0.9994 for 1,000 and 10,000. The tie-aware recall of `v6f` is 1.0000 at every batch size (job 139334): every miss is at exactly the 10th true distance. `v6` and `v6q` compute the same distances and use the same top-k kernel as v4, so they return the same neighbors as v4.
 
-**Tensor Cores are in use.** `micro/tc_check.cu` passes its smoke test in the `v6` test job. In the profiles below, the FLOPs of `dist_wmma_kernel` and `fused_topk_kernel` come from the HMMA instruction counter, and they match 2 × B × N × d for the padded batch.
+**Tensor Cores are in use.** `micro/tc_check.cu` passes its smoke test in the `v6` test job. In the profiles below, the FLOPs of `dist_wmma_kernel` and `fused_topk_kernel` come from the HMMA instruction counter, and they match 2 × B × N × d with both B and N padded to the tile: 2 × 1,024 × 1,000,064 × 128 = 262.2 GFLOP. The 265.2 GFLOP in the roofline table also includes 3.0 GFLOP of FP32 work for the distance expression.
 
 ### Performance
 
@@ -631,10 +631,10 @@ The setup is the same as for v3–v5: SIFT1M, k = 10, RTX 4000 Ada, and the medi
 In throughput, `v6f` goes from 25.4 queries/s at one query to 70,499 queries/s at 10,000. That is 176× v3, 5.1× v4, 4.6× v5 and 2.5× FAISS end-to-end at 10,000 queries.
 
 - **Tensor Cores alone do not help end to end.** `v6` and v4 are within 2% at 1,000 and 10,000 queries. Both distance kernels are limited by DRAM traffic, and they move almost the same number of bytes (see the roofline below).
-- **The launch order saves 8 ms at B = 1,000 and 105 ms at B = 10,000.** All of the saving is in the distance kernel: 27.2 → 18.2 ms at B = 1,000 in the Nsight Systems traces.
-- **Fusion gives the large gain.** It removes the distance write, the top-k read-back, and the cost of freeing the large buffer (see below). At B = 10,000 the 477 ms saving splits into about 173 ms of faster kernels, about 255 ms of removed upload slowdown, about 25 ms of large `cudaMalloc`, and smaller allocations.
-- **v6 is slower than v4 at 1–100 queries.** `v6` and `v6q` take about 8 ms more than v4 at one query. The FP16 conversion accounts for 2.4 ms. The extra FP16 and staging allocations probably account for most of the rest, but we did not profile at B = 1. `v6f` is 1–3 ms slower than FAISS end-to-end at 1–100 queries, where the ~30 ms database copy dominates.
-- **Against FAISS resident.** FAISS keeps the database on the GPU between calls, so it does not pay the ~30 ms copy. `v6f` still beats it at 10,000 queries (141.8 vs 324.8 ms), but not at 1,000 (43.6 vs 32.3 ms).
+- **The launch order saves 8 ms at B = 1,000 and 105 ms at B = 10,000.** At B = 1,000 all of the saving is in the distance kernel: 27.2 → 18.2 ms in the Nsight Systems traces. We did not compare the kernel times at B = 10,000.
+- **Fusion gives the large gain.** It removes the distance write, the top-k read-back, and the cost of freeing the large buffer (see below). At B = 10,000 the 477 ms saving splits into about 173 ms of faster kernels, about 254 ms of removed upload slowdown, about 25 ms of large `cudaMalloc`, and smaller allocations.
+- **`v6` and `v6q` are slower than v4 at 1–100 queries.** At one query they take about 8 ms more than v4, and about 5 ms more than `v6f`. The unfused builds round the chunk up to a 64-row tile, so even one query allocates a 256 MB distance buffer (v4 allocates 4 MB). Freeing it costs about 4.4 ms in the next call (see below), and the separate top-k pass probably adds the rest (not profiled at B = 1). The remaining ~3 ms over v4, which `v6f` also pays, are the FP16 conversion (2.4 ms at the profiling clock, mostly for the database) and the extra FP16 and staging allocations. Allocating only `query_count` rows would remove the 256 MB buffer. We left the code unchanged, so the `v6` numbers stay as measured. `v6f` is 1–3 ms slower than FAISS end-to-end at 1–100 queries, where the ~21 ms database copy and the setup dominate.
+- **Against FAISS resident.** FAISS keeps the database on the GPU between calls, so it does not pay the ~30 ms of copy and setup. `v6f` still beats it at 10,000 queries (141.8 vs 324.8 ms), but not at 1,000 (43.6 vs 32.3 ms).
 
 **Kernel time, with the same clock for every version** (Nsight Compute, B = 1,000, SM clock locked at 1.5 GHz):
 
@@ -643,7 +643,7 @@ In throughput, `v6f` goes from 25.4 queries/s at one query to 70,499 queries/s a
 | Distance (or fused) kernel | 28.9 ms | 99.6 ms | 25.3 ms | 20.0 ms | 15.8 ms |
 | Top-k or merge | 16.4 ms | 0.01 ms | 16.7 ms | 16.5 ms | 0.06 ms |
 | Norms and FP16 conversion | 1.6 ms | 1.6 ms | 4.0 ms | 4.0 ms | 4.0 ms |
-| Total | 46.9 ms | 101.2 ms | 46.0 ms | 40.5 ms | 19.9 ms |
+| Total | 46.8 ms | 101.2 ms | 46.0 ms | 40.5 ms | 19.8 ms |
 
 This table separates the kernel gains from the effect of the allocations. `v6f`'s fused kernel takes 15.8 ms, against 36.5 ms for `v6q`'s distance and top-k kernels together, 45.3 ms for v4's and 99.6 ms for v5's fused kernel. At boost clocks (Nsight Systems), the ratio between `v6f` and `v6q` is 2.8× at B = 1,000 (11.7 vs 33.2 ms) and 2.6× at B = 10,000 (about 110 vs 283 ms).
 
@@ -659,11 +659,11 @@ Profiles of one `search()` call at B = 1,000 (jobs 138399, 138434, 139336). The 
 | Arithmetic intensity | 32.6 FLOP/byte | 62.5 FLOP/byte | 1,002 FLOP/byte | 32.7 FLOP/byte |
 | Achieved compute | 10.5 TFLOP/s | 13.3 TFLOP/s | 16.8 TFLOP/s | 9.2 TFLOP/s |
 | Achieved DRAM bandwidth | 322 GB/s (94%) | 212 GB/s (62%) | 16.8 GB/s (5%) | 281 GB/s (82%) |
-| Limit | DRAM bandwidth | Load latency | Latency (see below) | DRAM bandwidth |
+| Limit | DRAM bandwidth | Latency (global loads) | Latency (see below) | DRAM bandwidth |
 
 - **`v6` moves the same bytes as v4.** It writes the same 4 GB matrix. Its database is half the size (256 MB in FP16), but its query tile is half as tall (64 rows against 128), so it reads the database 16 times instead of 8. Both kernels therefore move about 8.1 GB. `v6` runs DRAM at 94% of its peak, so faster arithmetic cannot help it. This confirms the prediction in the baselines section.
 - **`v6q` reads the database about once.** The L2 hit rate is 97.5%, and the traffic falls to the 4 GB write plus about 0.25 GB of database. The kernel then reaches only 62% of DRAM bandwidth. It runs 2 blocks per SM (33% occupancy; both registers and the 33.8 KB of shared memory limit it), and its global-to-shared loads are synchronous. The largest stall is waiting for global loads.
-- **`v6f` is on the compute side of the ridge.** Its DRAM traffic is only the database, read about once per wave of segments, plus the queries. The ridge for the Tensor Core peak is 431 FLOP/byte, and `v6f` is at 1,002. Its 16.8 TFLOP/s is 11.4% of Nsight Compute's tensor peak and 23% of our measured ceiling at the same clock (73.7 TFLOP/s).
+- **`v6f` is to the right of the ridge.** Its DRAM traffic is only the database, read from DRAM about once in total (0.26 GB, the size of the 256 MB FP16 copy), plus the queries. The ridge for the Tensor Core peak is 431 FLOP/byte, and `v6f` is at 1,002. Its 16.8 TFLOP/s is 11.4% of Nsight Compute's tensor peak and 23% of our measured ceiling scaled to the same clock (73.7 TFLOP/s).
 
 **What limits `v6f`.** Neither the Tensor Cores nor DRAM are the limit. The kernel is latency-bound: it issues 1.29 instructions per cycle out of a possible 4. Compute throughput is 32% of peak, and memory throughput is 43% (L1) and 5% (DRAM). Occupancy is 2 blocks (16 warps) per SM, limited by registers (126 per thread) and by shared memory. The busiest pipeline is the integer ALU (24%), which does the top-k comparisons, ballots and index arithmetic. Each tile also goes from the accumulators through shared memory and is separated from the next tile by `__syncthreads()`. Thus the GEMM and the top-k scan do not overlap. Nsight Compute estimates up to 57% speedup from higher occupancy. Three changes could help, but we did not make them because each one changes the kernel's structure:
 
@@ -671,7 +671,7 @@ Profiles of one `search()` call at B = 1,000 (jobs 138399, 138434, 139336). The 
 2. Double-buffered `cp.async` loads, so the next tile's loads overlap the current tile's top-k scan.
 3. `mma.sync` PTX instead of WMMA. Its register layout is documented, so the distances and the threshold test could stay in registers without going through shared memory.
 
-The shared roofline figures in `results/plots/` do not yet show the v6 points.
+`results/roofline.csv` and the shared figures in `results/plots/` do not yet have the v6 points. The table above comes from running `scripts/roofline.py` on the three raw files in `results/ncu/`.
 
 ### Freeing a large buffer slows down the next call's upload
 
@@ -685,23 +685,23 @@ Nsight Systems traces of three back-to-back `v6q` calls (job 138459) showed that
 | The buffer is still allocated (freed after the copy) | 20.8 ms | 20.8 ms |
 | `search()`'s own order of operations | 98.0 ms | 290.0 ms |
 
-`cudaFree` returns in a few milliseconds, but it leaves about 17–18 ms of driver work per GB freed. The next pageable host-to-device copy or the next large `cudaMalloc` waits for that work, whichever comes first. Writing to the buffer makes no difference. With 2 s of idle time the work finishes in the background. Copies from pinned memory do not wait for it, but the next large `cudaMalloc` then does.
+`cudaFree` returns in a few milliseconds, but it leaves about 17 ms of driver work per GB freed (17.9 ms/GB for 4 GB and 16.8 ms/GB for 16 GB). The next pageable host-to-device copy or the next large `cudaMalloc` waits for that work, whichever comes first. Writing to the buffer makes no difference. With 2 s of idle time the work finishes in the background. Copies from pinned memory do not wait for it, but the next large `cudaMalloc` then does.
 
-**Effect on the benchmarks.** `bench.sbatch` times back-to-back calls. Each version that frees a large distance buffer in every call pays the previous call's free during the next call's upload. That is 4 GB at B = 1,000 and about 17 GB at B = 10,000 for `v6` and `v6q`. v3 and v4 use the same allocate-and-free pattern, so their large-batch times probably include this cost as well. We estimate about 72 ms of v4's 147.1 ms at B = 1,000, but we did not measure v3 or v4 directly. This cost also explains most of v5's lead over v4 at k = 10. In the kernel-time table above, v4's kernels take less than half of v5's time. The v5 section suspected the per-call allocation, and this measurement shows that the cause is the previous call's `cudaFree`. v5's lead at k = 100 does not depend on this cost.
+**Effect on the benchmarks.** `bench.sbatch` times back-to-back calls. Each version that frees a large distance buffer in every call pays the previous call's free during the next call's upload. That is 4 GB at B = 1,000 and about 17 GB at B = 10,000 for `v6` and `v6q`. v3 and v4 use the same allocate-and-free pattern, so their large-batch times probably include this cost as well. We did not measure v3 or v4 directly. If v4 pays the same cost (estimated at about 72 ms at B = 1,000 and about 250 ms at B = 10,000), v4 without it would take about 75 ms and 465 ms, and it would be faster than v5 at k = 10 (97.4 ms and 651.1 ms). That agrees with the kernel-time table above, where v4's kernels take less than half of v5's time. The v5 section suspected the per-call allocation. Our v6 measurements suggest that the cost comes from the previous call's `cudaFree`. v5's lead at k = 100 does not depend on this cost: it is 15× against the 4 × 4 v4 (1.03 s vs 15.49 s at B = 10,000), and there is no k = 100 result for the 8 × 8 v4.
 
-`v6f` never allocates the large buffer, and its upload stays at 20 ms in every call. For the unfused builds, keeping the buffer between calls or using a stream-ordered memory pool (`cudaMallocAsync` with a high release threshold) would avoid the cost. We did not change `v6` and `v6q`, so that their numbers stay comparable with v3 and v4.
+`v6f` never allocates the large buffer, and its upload stays at 20 ms in every call. For the unfused builds, keeping the buffer between calls or using a stream-ordered memory pool (`cudaMallocAsync` with a high release threshold) should avoid the cost, but we did not test this. We did not change `v6` and `v6q`, so that their numbers stay comparable with v3 and v4.
 
 ### What v6 tells us
 
 - **Faster arithmetic only helps after the memory traffic is gone.** Tensor Cores gave the distance kernel about 5× more compute, but `v6` gained nothing end to end until the distance matrix was removed.
 - **The launch order changes DRAM traffic by 2×.** The same kernel with a different grid order reads the database from L2 instead of DRAM.
-- **Fusion with a small register top-k beats a separate top-k pass at k ≤ 32.** v5 showed that fusion pays at large k. `v6f` shows that it pays at k = 10 too, if the GEMM is fast enough that the selection does not dominate.
+- **Fusion with a small register top-k beats a separate top-k pass at k = 10** (the fused path supports k ≤ 32). v5 showed that fusion pays at large k. `v6f` shows that it pays at k = 10 too, if the GEMM is fast enough that the selection does not dominate.
 - **Benchmarks of back-to-back calls include the cost of the previous call's frees.** Compare kernel times as well as end-to-end times when a version allocates large buffers in every call.
 
 ### Reproducing
 
 ```bash
-sbatch --export=ALL,VERSION=v6 slurm/v6_test.sbatch                # tests + Tensor Core check (also VERSION=v6q, v6f)
+sbatch --export=ALL,VERSION=v6 slurm/v6_test.sbatch                # tests (also VERSION=v6q, v6f); only VERSION=v6 runs the Tensor Core check and appends a row to results/micro.csv (TC=0 skips it)
 sbatch --export=ALL,VERSION=v6f slurm/bench.sbatch                 # benchmark sweep -> results/benchmark.csv (also v6, v6q)
 sbatch --export=ALL,VERSION=v6f,BATCH=1000 slurm/ncu.sbatch        # Nsight Compute -> results/ncu/ (also v6, v6q)
 sbatch --export=ALL,VERSION=v6f,CALLS=3 slurm/v6_nsys.sbatch       # Nsight Systems kernel times and warm-call uploads
@@ -709,4 +709,4 @@ sbatch slurm/v6_h2d.sbatch                                         # cudaFree / 
 sbatch slurm/v6_tc_calibrate.sbatch                                # HMMA instruction count for tc_check
 ```
 
-The v6 jobs exclude only euler145. They stop if they land on an RTX 4000 SFF Ada. Resubmit them in that case.
+The `slurm/v6_*.sbatch` jobs exclude only euler145. `bench.sbatch` and `ncu.sbatch` exclude euler01 and euler04, and our v6 runs overrode this with `sbatch --exclude=euler145`, because those nodes also have regular RTX 4000 Ada cards. All the jobs stop if they land on an RTX 4000 SFF Ada. Resubmit them in that case.
