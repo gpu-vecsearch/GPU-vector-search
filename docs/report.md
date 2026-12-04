@@ -633,6 +633,8 @@ The setup is the same as for v3–v5: SIFT1M, k = 10, RTX 4000 Ada, and the medi
 
 In throughput, `v6f` goes from 25.4 queries/s at one query to 70,499 queries/s at 10,000. That is 176× v3, 5.1× v4, 4.6× v5 and 2.5× FAISS end-to-end at 10,000 queries.
 
+![Throughput vs. batch size, with v6 (unfused, dashed) and v6f (fused, solid)](../results/plots/throughput.png)
+
 - **Tensor Cores alone do not help end to end.** `v6` and v4 are within 2% at 1,000 and 10,000 queries, which is about the run-to-run variation. Both distance kernels are limited by DRAM traffic, and they move almost the same number of bytes (see the roofline below).
 - **The launch order saves 8 ms at B = 1,000 and 105 ms at B = 10,000.** At B = 1,000 all of the saving is in the distance kernel: 27.2 → 18.2 ms in the Nsight Systems traces. We did not compare the kernel times at B = 10,000.
 - **Fusion gives the large gain.** It removes the distance write, the top-k read-back, and the cost of freeing the large buffer (see below). At B = 10,000 the 477 ms saving splits into about 173 ms of faster kernels, about 254 ms of removed upload slowdown, about 25 ms of large `cudaMalloc`, and about 25 ms that we did not attribute.
@@ -675,7 +677,9 @@ Profiles of one `search()` call at B = 1,000 (jobs 138399, 138434, 139336). The 
 2. Double-buffered `cp.async` loads, so the next tile's loads overlap the current tile's top-k scan.
 3. `mma.sync` PTX instead of WMMA. Its register layout is documented, so the distances and the threshold test could stay in registers without going through shared memory.
 
-`results/roofline.csv` and the shared figures in `results/plots/` do not yet have the v6 points. The table above comes from running `scripts/roofline.py` on the three raw files in `results/ncu/`.
+![Roofline with the v6 and v6f kernels against the Tensor Core roofs](../results/plots/roofline.png)
+
+The figure shows `v6` and `v6f` in the same color. `v6q` is in `results/roofline.csv` but is left out of the figure, to keep it readable. The `v6` point sits on top of v4's: both kernels move about 8.1 GB at almost the same rate. The figure draws two Tensor Core roofs: Nsight Compute's peak (147.4 TFLOP/s, dashed) and our measured ceiling at boost clocks (106.9 TFLOP/s, thin dashed). The "% of roof" in each label uses the Nsight Compute roof.
 
 ### Freeing a large buffer slows down the next call's upload
 

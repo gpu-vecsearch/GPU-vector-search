@@ -59,12 +59,21 @@ ENTITIES = [
     ("v3", "v3 naive CUDA"),
     ("v4", "v4 tiled CUDA"),
     ("v5", "v5 fused top-k"),
-    ("v6", "v6 WMMA FP16"),
+    ("v6", "v6 WMMA FP16 (unfused)"),
     ("faiss-gpu-resident", "FAISS GPU (resident)"),
     ("faiss-gpu-e2e", "FAISS GPU (end-to-end)"),
 ]
 SLOT = {label: i for i, (label, _) in enumerate(ENTITIES)}
 NAME = dict(ENTITIES)
+
+# Builds that share a version's palette slot: same color as the base version,
+# told apart by line style and marker. label -> (base label, display name, marker).
+# When a sibling is plotted, its base version is drawn dashed.
+SIBLINGS = {
+    "v6f": ("v6", "v6f WMMA FP16 + fused top-k", "D"),
+}
+# Builds kept in the CSVs but left out of the shared figures (see docs/report.md).
+NOT_PLOTTED = {"v6q"}
 
 # Earlier v4 distance kernels kept for comparison: no palette slot of their own,
 # so they are drawn in recessive ink and told apart by dash and marker.
@@ -82,7 +91,7 @@ KERNEL_NAMES = {
     "dist_tiled_kernel": "distance",
     "row_norms_kernel": "norms",
     "dist_wmma_kernel": "WMMA distance",
-    "fused_topk_kernel": "WMMA fused distance + top-k",
+    "fused_topk_kernel": "fused WMMA + top-k",
 }
 # Small setup kernels (a few % of a version's time) left off the roofline so
 # their labels don't crowd the kernels the comparison is about.
@@ -169,9 +178,9 @@ def read_csv(path):
         return list(csv.DictReader(f))
 
 
-def line_with_markers(ax, xs, ys, color, label):
+def line_with_markers(ax, xs, ys, color, label, linestyle="-", marker="o"):
     (h,) = ax.plot(xs, ys, color=color, linewidth=2, solid_capstyle="round", solid_joinstyle="round",
-                   marker="o", markersize=8, markerfacecolor=color, markeredgecolor=SURFACE,
+                   linestyle=linestyle, marker=marker, markersize=8, markerfacecolor=color, markeredgecolor=SURFACE,
                    markeredgewidth=2, label=label, zorder=3)
     return h
 
@@ -199,10 +208,10 @@ def plot_throughput(rows, k, out):
         if int(r["k"]) != k:
             continue
         label = r["version"]
-        if label not in SLOT:
+        if label not in SLOT and label not in SIBLINGS:
             continue  # scaling rows (v2-t8) and unknown labels are not plotted here
         points.setdefault(label, {})[int(r["batch"])] = float(r["throughput_qps"])
-    unknown = sorted({r["version"] for r in rows} - set(SLOT) -
+    unknown = sorted({r["version"] for r in rows} - set(SLOT) - set(SIBLINGS) - NOT_PLOTTED -
                      {r["version"] for r in rows if re.match(r"^v2-t\d+$", r["version"])})
     if unknown:
         print("throughput: ignoring unknown labels %s (add them to ENTITIES)" % ", ".join(unknown))
@@ -216,13 +225,20 @@ def plot_throughput(rows, k, out):
           "SIFT1M (1M x 128), exact top-%d, median of timed runs. GPU versions copy the database to "
           "the device on every call; FAISS (resident) keeps it there." % k)
     handles, ends = [], []
+    plotted_bases = {SIBLINGS[s][0] for s in SIBLINGS if s in points}
+    order = []
     for label, _ in ENTITIES:
+        order.append((label, NAME[label], label, "o"))
+        order += [(s, name, base, m) for s, (base, name, m) in SIBLINGS.items() if base == label]
+    for label, name, base, marker in order:
         if label not in points:
             continue
         xs = sorted(points[label])
         ys = [points[label][x] for x in xs]
-        handles.append(line_with_markers(ax, xs, ys, SERIES[SLOT[label]], NAME[label]))
-        ends.append((xs, ys, NAME[label]))
+        dashed = label in plotted_bases
+        handles.append(line_with_markers(ax, xs, ys, SERIES[SLOT[base]], name,
+                                         "--" if dashed else "-", marker))
+        ends.append((xs, ys, name))
     ax.set_xscale("log")
     ax.set_yscale("log")
     log_axis(ax.xaxis)
@@ -240,7 +256,7 @@ def plot_throughput(rows, k, out):
     save(fig, os.path.join(out, "throughput.png"))
 
 
-def place_point_labels(fig, ax, labels):
+def place_point_labels(fig, ax, labels, extra=()):
     """Direct-label every point (identity never rests on color alone), trying a few
     positions per label and keeping the first that overlaps no earlier text."""
     from matplotlib.text import Text
@@ -248,7 +264,9 @@ def place_point_labels(fig, ax, labels):
 
     fig.canvas.draw()  # labels and transforms must be laid out before measuring
     renderer = fig.canvas.get_renderer()
-    taken = [Text.get_window_extent(t, renderer) for t in ax.texts]
+    taken = [Text.get_window_extent(t, renderer) for t in ax.texts] + list(extra)
+    inside = ax.get_window_extent(renderer)
+    slack = 30 * fig.dpi / 72.0  # a label may run a little past the right edge of the plot
     pad = 9 * fig.dpi / 72.0  # roughly a marker's radius plus its ring, in pixels
     for (x, y), _ in labels:
         cx, cy = ax.transData.transform((x, y))
@@ -258,25 +276,38 @@ def place_point_labels(fig, ax, labels):
                   ((10, -32), "left", "top"), ((-10, -32), "right", "top"),
                   ((10, -62), "left", "top"), ((-10, -62), "right", "top"),
                   ((10, 4), "left", "bottom"), ((-10, 4), "right", "bottom")]
-    for (x, y), text in sorted(labels, key=lambda item: item[0][0]):
-        placed = None
+    # Bottom-up order gave the fewest collisions with the current set of points.
+    for (x, y), text in sorted(labels, key=lambda item: item[0][1]):
+        placed, best = None, None
         for offset, ha, va in candidates:
             # A label set away from its point gets a thin leader line back to it.
             leader = dict(arrowstyle="-", color=MUTED, lw=0.8, shrinkA=2, shrinkB=6) \
                 if abs(offset[1]) > 20 else None
             t = ax.annotate(text, (x, y), xytext=offset, textcoords="offset points", ha=ha, va=va,
-                            fontsize=9, color=INK, linespacing=1.3, arrowprops=leader, zorder=5,
+                            fontsize=9, color=INK, linespacing=1.3, arrowprops=leader, zorder=3.5,
                             bbox=dict(boxstyle="square,pad=0.15", fc=SURFACE, ec="none"))
             t.update_positions(renderer)  # resolve offset coordinates before measuring the text
             box = Text.get_window_extent(t, renderer)  # the text alone, not its leader line
-            if not any(box.overlaps(b) for b in taken):
+            fits = box.x1 <= inside.x1 + slack and box.x0 >= inside.x0
+            if fits and not any(box.overlaps(b) for b in taken):
                 placed = box
                 break
             t.remove()
-        if placed is None:  # nothing free: keep the default spot rather than drop the name
-            t = ax.annotate(text, (x, y), xytext=candidates[0][0], textcoords="offset points",
-                            ha="left", va="top", fontsize=9, color=INK, linespacing=1.3)
-            placed = t.get_window_extent(renderer)
+            # Remember the spot with the least overlap (inside the axes first) as a fallback.
+            def area(o):
+                w = min(box.x1, o.x1) - max(box.x0, o.x0)
+                h = min(box.y1, o.y1) - max(box.y0, o.y0)
+                return w * h if w > 0 and h > 0 else 0
+            cost = (not fits, sum(area(o) for o in taken))
+            if best is None or cost < best[0]:
+                best = (cost, offset, ha, va, leader)
+        if placed is None:  # nothing free: use the spot with the least overlap
+            _, offset, ha, va, leader = best
+            t = ax.annotate(text, (x, y), xytext=offset, textcoords="offset points", ha=ha, va=va,
+                            fontsize=9, color=INK, linespacing=1.3, arrowprops=leader, zorder=3.5,
+                            bbox=dict(boxstyle="square,pad=0.15", fc=SURFACE, ec="none"))
+            t.update_positions(renderer)
+            placed = Text.get_window_extent(t, renderer)
         taken.append(placed)
 
 
@@ -297,6 +328,10 @@ def plot_roofline(rows, micro, out):
         print("roofline: setup kernels not plotted: %s"
               % ", ".join(kernel_label(r["version"], r["kernel"]) for r in setup))
     rows = [r for r in rows if r not in setup]
+    skipped_builds = sorted({r["version"] for r in rows if r["version"] in NOT_PLOTTED})
+    if skipped_builds:
+        print("roofline: builds not plotted: %s" % ", ".join(skipped_builds))
+    rows = [r for r in rows if r["version"] not in NOT_PLOTTED]
 
     # One profile per version: the largest batch (profile names look like
     # v4_b1000_k10). Small-batch profiles answer other questions, and their
@@ -367,15 +402,22 @@ def plot_roofline(rows, micro, out):
     m_fl = latest.get("fp32_fma", 0)
     if m_bw and m_fl:
         ax.plot(xs, [min(m_fl, x * m_bw) for x in xs], color=MUTED, linewidth=1, zorder=1)
+    m_tc = latest.get("fp16_wmma_fp32acc", 0) if tensor_rows else 0
+    if m_bw and m_tc:
+        ax.plot(xs, [min(m_tc, x * m_bw) for x in xs], color=MUTED, linewidth=1, linestyle="--",
+                zorder=1)
 
     handles, seen, labels = [], set(), []
     for r in pts:
         v = r["version"]
-        color = SERIES[SLOT[v]] if v in SLOT else VARIANTS.get(v, (v, INK_2))[1]
-        marker = VARIANTS[v][3] if v in VARIANTS else "o"
+        if v in SIBLINGS:
+            color, marker = SERIES[SLOT[SIBLINGS[v][0]]], SIBLINGS[v][2]
+        else:
+            color = SERIES[SLOT[v]] if v in SLOT else VARIANTS.get(v, (v, INK_2))[1]
+            marker = VARIANTS[v][3] if v in VARIANTS else "o"
         x, y = float(r["ai_flop_per_byte"]), float(r["achieved_gflops"])
         display_name = "v5 direct baseline" if v == "v5" and r["kernel"] == "fused_chunks" else \
-            NAME.get(v, VARIANTS.get(v, (v,))[0])
+            SIBLINGS[v][1] if v in SIBLINGS else NAME.get(v, VARIANTS.get(v, (v,))[0])
         h = ax.scatter([x], [y], s=90, color=color, marker=marker, edgecolors=SURFACE, linewidths=2,
                        zorder=4, label=display_name)
         if display_name not in seen:
@@ -397,22 +439,33 @@ def plot_roofline(rows, micro, out):
                 (x_lab, x_lab * bw), INK_2)
     # Ceiling labels live in the right margin, beside the line ends, where no data can be.
     # The profiled roof's label hangs below its line; the measured one sits above its own.
-    if peak:
-        ax.annotate("FP32 peak %s\nridge %.0f FLOP/byte" % (flops_text(peak), peak / bw), (xmax, peak),
-                    xytext=(8, 0), textcoords="offset points", fontsize=9.5, color=INK_2,
-                    ha="left", va="top", annotation_clip=False, linespacing=1.3)
-    if tpeak:
-        ax.annotate("Tensor Core peak %s\nridge %.0f FLOP/byte" % (flops_text(tpeak), tpeak / bw),
-                    (xmax, tpeak), xytext=(8, 0), textcoords="offset points", fontsize=9.5,
-                    color=INK_2, ha="left", va="top", annotation_clip=False, linespacing=1.3)
+    # The two FP32 lines and the two Tensor Core lines are close together, so each pair
+    # gets one-line labels on opposite sides: the upper line's label above it, the
+    # lower line's label below it.
+    def margin(text, y, above, color, size):
+        ax.annotate(text, (xmax, y), xytext=(16, 2 if above else -2), textcoords="offset points",
+                    fontsize=size, color=color, ha="left", va="bottom" if above else "top",
+                    annotation_clip=False)
+    fp32_pair = [(peak, "FP32 peak %s, ridge %.0f FLOP/byte" % (flops_text(peak), peak / bw),
+                  INK_2, 9.5)] if peak else []
     if m_bw and m_fl:
-        ax.annotate("measured (boost clocks)\n%s, %.0f GB/s" % (flops_text(m_fl), m_bw),
-                    (xmax, max(m_fl, peak)), xytext=(8, 2), textcoords="offset points",
-                    fontsize=8.5, color=MUTED, ha="left", va="bottom", annotation_clip=False,
-                    linespacing=1.3)
-    place_point_labels(fig, ax, labels)
+        fp32_pair.append((m_fl, "measured FP32 (boost clocks) %s, %.0f GB/s" % (flops_text(m_fl), m_bw),
+                          MUTED, 8.5))
+    tc_pair = [(tpeak, "Tensor Core peak %s, ridge %.0f FLOP/byte" % (flops_text(tpeak), tpeak / bw),
+                INK_2, 9.5)] if tpeak else []
+    if m_bw and m_tc:
+        tc_pair.append((m_tc, "measured Tensor Core (boost clocks) %s" % flops_text(m_tc), MUTED, 8.5))
+    for pair in (fp32_pair, tc_pair):
+        pair.sort(key=lambda item: -item[0])
+        for i, (y, text, color, size) in enumerate(pair):
+            margin(text, y, i == 0, color, size)
+    # The legend goes in first so that the point labels can avoid it.
+    extra = []
     if len(handles) >= 2:
-        legend(ax, handles, loc="lower right")
+        leg = legend(ax, handles, loc="lower right")
+        fig.canvas.draw()
+        extra.append(leg.get_window_extent(fig.canvas.get_renderer()))
+    place_point_labels(fig, ax, labels, extra)
     save(fig, os.path.join(out, "roofline.png"))
 
 
