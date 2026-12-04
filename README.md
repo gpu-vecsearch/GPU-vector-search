@@ -117,7 +117,7 @@ calls, database copied every call:
 
 Tensor Cores alone give nothing end to end (`v6` ≈ V4), because the kernel that
 writes the 4 GB distance matrix is limited by DRAM. `v6f` reaches 70,499
-queries/s at 10,000 queries: 5.1× V4, 4.6× V5 and 2.5× FAISS end-to-end. It is
+queries/s at 10,000 queries: 5.1× V4, 4.6× V5 and 2.5× FAISS end-to-end (FAISS in its default FP32 mode; `v6f`'s FP16 inputs are exact only for integer data like SIFT, and FAISS's FP16 mode was not tested). It is
 the fastest of our versions from 100 queries up, but 3–5 ms slower than v3–v5 at
 one query (FP16 conversion and extra allocations). Part of its end-to-end gain
 over V4 comes from V4 freeing a large buffer in every call; in kernel time at a

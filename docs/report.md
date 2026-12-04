@@ -570,7 +570,7 @@ v6 computes the dot products Q·Xᵀ on Tensor Cores, with the WMMA API, FP16 in
 | `v6q` | Launch order: query tiles vary fastest, so the database is read from L2 instead of DRAM | 619.2 ms |
 | `v6f` | Top-k inside the distance kernel: the distance matrix is never written | 141.8 ms |
 
-`v6` alone is no faster than the tuned v4 (150.0 vs 147.1 ms at B = 1,000). The baselines predicted this result: a kernel that writes the 4 GB distance matrix is limited by DRAM, not by arithmetic. `v6f` removes the matrix and is 5.1× faster than both `v6` and v4 at B = 10,000, end to end. Part of that gain comes from the cost of freeing v4's large buffer (see below). Comparing kernel time only, at the same clock, `v6f`'s fused kernel is 2.9× faster than v4's distance and top-k kernels at B = 1,000 (15.8 vs 45.3 ms). It is also 2.5× faster than FAISS end-to-end, and its tie-aware recall is 1.0 at every batch size. On SIFT1M the FP16 inputs are exact, so v6 returns the same distances as the FP32 versions.
+`v6` alone is no faster than the tuned v4 (150.0 vs 147.1 ms at B = 1,000). The baselines predicted this result: a kernel that writes the 4 GB distance matrix is limited by DRAM, not by arithmetic. `v6f` removes the matrix and is 5.1× faster than both `v6` and v4 at B = 10,000, end to end. Part of that gain comes from the cost of freeing v4's large buffer (see below). Comparing kernel time only, at the same clock, `v6f`'s fused kernel is 2.9× faster than v4's distance and top-k kernels at B = 1,000 (15.8 vs 45.3 ms). It is also 2.5× faster than FAISS end-to-end. FAISS ran in its default FP32 mode, and `v6f` uses FP16 inputs that are exact only for integer data like SIFT (see Limitations). `v6f`'s tie-aware recall is 1.0 at every batch size. On SIFT1M the FP16 inputs are exact, so v6 returns the same distances as the FP32 versions.
 
 Code: [`src/cuda/v6_wmma.cu`](../src/cuda/v6_wmma.cu) (all three builds, selected by `-DV6_QUERY_MAJOR` and `-DV6_FUSED`), [`src/cuda/topk.cu`](../src/cuda/topk.cu) (shared), test [`tests/test_search.cpp`](../tests/test_search.cpp). Working notes with all job numbers are in [`docs/v6_notes.md`](v6_notes.md).
 
@@ -633,6 +633,8 @@ The setup is the same as for v3–v5: SIFT1M, k = 10, RTX 4000 Ada, and the medi
 
 In throughput, `v6f` goes from 25.4 queries/s at one query to 70,499 queries/s at 10,000. That is 176× v3, 5.1× v4, 4.6× v5 and 2.5× FAISS end-to-end at 10,000 queries.
 
+![Throughput vs. batch size, with v6 (unfused, dashed) and v6f (fused, solid)](../results/plots/throughput.png)
+
 - **Tensor Cores alone do not help end to end.** `v6` and v4 are within 2% at 1,000 and 10,000 queries, which is about the run-to-run variation. Both distance kernels are limited by DRAM traffic, and they move almost the same number of bytes (see the roofline below).
 - **The launch order saves 8 ms at B = 1,000 and 105 ms at B = 10,000.** At B = 1,000 all of the saving is in the distance kernel: 27.2 → 18.2 ms in the Nsight Systems traces. We did not compare the kernel times at B = 10,000.
 - **Fusion gives the large gain.** It removes the distance write, the top-k read-back, and the cost of freeing the large buffer (see below). At B = 10,000 the 477 ms saving splits into about 173 ms of faster kernels, about 254 ms of removed upload slowdown, about 25 ms of large `cudaMalloc`, and about 25 ms that we did not attribute.
@@ -675,7 +677,9 @@ Profiles of one `search()` call at B = 1,000 (jobs 138399, 138434, 139336). The 
 2. Double-buffered `cp.async` loads, so the next tile's loads overlap the current tile's top-k scan.
 3. `mma.sync` PTX instead of WMMA. Its register layout is documented, so the distances and the threshold test could stay in registers without going through shared memory.
 
-`results/roofline.csv` and the shared figures in `results/plots/` do not yet have the v6 points. The table above comes from running `scripts/roofline.py` on the three raw files in `results/ncu/`.
+![Roofline with the v6 and v6f kernels against the Tensor Core roofs](../results/plots/roofline.png)
+
+The figure shows `v6` and `v6f` in the same color. `v6q` is in `results/roofline.csv` but is left out of the figure, to keep it readable. The `v6` point sits on top of v4's: both kernels move about 8.1 GB at almost the same rate. The figure draws two Tensor Core roofs: Nsight Compute's peak (147.4 TFLOP/s, dashed) and our measured ceiling at boost clocks (106.9 TFLOP/s, thin dashed). The "% of roof" in each label uses the Nsight Compute roof.
 
 ### Freeing a large buffer slows down the next call's upload
 
@@ -698,6 +702,7 @@ Nsight Systems traces of three back-to-back `v6q` calls (job 138459) showed that
 ### Limitations
 
 - **Run-to-run variation.** We did not repeat the benchmark sweeps, so we have no confidence intervals. Repeated runs differ by up to about 3%: `v6q` took 141.8 and 140.8 ms at B = 1,000 in two jobs, and `v6f` took 43.6 and 44.8 ms. Differences of this size, such as `v6` vs v4 or `v6f` vs FAISS at small batches, are not significant.
+- **The FAISS comparison is FP32 against FP16.** We ran FAISS `GpuIndexFlatL2` with its default FP32 settings. Like v4, it computes the distances with an FP32 GEMM, writes them, and reads them back to select the top-k. We did not profile FAISS, but the baselines section's estimate of that cost (about 31,000 queries/s at most) matches FAISS's resident speed. `v6f` uses FP16 inputs on Tensor Cores, which is exact only for data like SIFT, and supports only k ≤ 32. FAISS works with any float data and k up to 2,048. FAISS also has an FP16 mode (`GpuIndexFlatConfig.useFloat16`), which would be the closer comparison. We did not test it. It would probably narrow the gap, but it would still write and read the distance tiles.
 - **Separate jobs.** v4, v5, FAISS and the v6 builds ran in separate jobs, sometimes on different nodes, with unlocked clocks. Only the Nsight Compute profiles use a fixed clock.
 - **k = 10 only.** All the v6 speed results are for k = 10. The fused path supports k ≤ 32. For larger k, `v6f` uses the `v6q` path, and we have no v6 results at k = 100, where v5 gains most.
 - **No sanitizer run.** We did not run compute-sanitizer (memcheck, racecheck) on `fused_topk_kernel`. The exact-match tests pass, but they do not prove the absence of races.
