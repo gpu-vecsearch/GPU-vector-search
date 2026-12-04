@@ -44,6 +44,12 @@ fi
 echo "== $VERSION correctness"
 make "$VERSION"
 ./build/test_"$VERSION" 200000 128 128 10
+# Small distance chunks through the unfused path (k = 40 > 32, so v6f takes it
+# too). A cap below BM = 64 gives chunks that start at unaligned queries; a cap
+# of 100 is rounded down to 64, giving several whole-tile chunks.
+echo "== $VERSION small-chunk cases"
+V6_MAX_CHUNK_ROWS=7 ./build/test_"$VERSION" 3000 100 128 40
+V6_MAX_CHUNK_ROWS=100 ./build/test_"$VERSION" 3000 200 128 40
 if [ "$VERSION" = v6f ]; then
     # Extra cases through the fused path (k <= 32); each run also repeats the
     # built-in k = 37/64/100 cases, which take the unfused fallback.

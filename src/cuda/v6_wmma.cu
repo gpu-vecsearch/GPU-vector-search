@@ -277,8 +277,11 @@ dist_wmma_kernel(const half* __restrict__ Q, const half* __restrict__ X,
     }
 }
 
-// Number of queries per chunk: a multiple of BM whose distance rows fit in the
-// remaining device memory.
+// Number of queries per chunk whose distance rows fit in the remaining device
+// memory: a multiple of BM, or fewer than BM rows if not even BM rows fit
+// (then chunks start at any query, and d_queries has BM spare rows so the last
+// query tile can be read in full; see search()). The environment variable
+// V6_MAX_CHUNK_ROWS caps the chunk, so tests can force small chunks.
 std::size_t pick_chunk(std::size_t query_count, std::size_t database_count) {
     const std::size_t all = round_up(query_count, BM);
     if (database_count == 0) {
@@ -289,7 +292,18 @@ std::size_t pick_chunk(std::size_t query_count, std::size_t database_count) {
     CUDA_CHECK(cudaMemGetInfo(&free_bytes, &total_bytes));
     const std::size_t budget = free_bytes / 10 * 8;  // leave ~20% headroom
     const std::size_t row_bytes = database_count * sizeof(float);
-    std::size_t chunk = budget / row_bytes / BM * BM;
+    std::size_t chunk = budget / row_bytes;
+    if (chunk == 0) {
+        std::fprintf(stderr, "v6: one distance row (%zu bytes) does not fit in device memory\n",
+                     row_bytes);
+        std::exit(EXIT_FAILURE);
+    }
+    if (const char* cap = std::getenv("V6_MAX_CHUNK_ROWS")) {
+        const std::size_t rows = std::strtoull(cap, nullptr, 10);
+        if (rows > 0) {
+            chunk = std::min(chunk, rows);
+        }
+    }
     chunk = std::min(chunk, all);
 #ifdef V6_QUERY_MAJOR
     // gridDim.x = query tiles * database tiles must fit in 2^31 - 1.
@@ -298,7 +312,7 @@ std::size_t pick_chunk(std::size_t query_count, std::size_t database_count) {
 #else
     chunk = std::min<std::size_t>(chunk, static_cast<std::size_t>(65535) * BM);  // gridDim.y
 #endif
-    return std::max<std::size_t>(chunk, BM);
+    return chunk >= BM ? chunk / BM * BM : chunk;
 }
 
 // Launch grid for dist_wmma_kernel over q_tiles query tiles and x_tiles
@@ -522,7 +536,10 @@ void search(const float* database,
     float* d_distances = nullptr;
 
     CUDA_CHECK(cudaMalloc(&d_database, db_rows_pad * dim_pad * sizeof(half)));
-    CUDA_CHECK(cudaMalloc(&d_queries, q_rows_pad * dim_pad * sizeof(half)));
+    // BM spare zero rows: a chunk of fewer than BM queries may start at any
+    // query, and its kernel reads one whole query tile (see pick_chunk).
+    const std::size_t q_rows_alloc = q_rows_pad + BM;
+    CUDA_CHECK(cudaMalloc(&d_queries, q_rows_alloc * dim_pad * sizeof(half)));
     CUDA_CHECK(cudaMalloc(&d_database_norms, std::max<std::size_t>(database_count, 1) * sizeof(float)));
     CUDA_CHECK(cudaMalloc(&d_query_norms, query_count * sizeof(float)));
     CUDA_CHECK(cudaMalloc(&d_indices, out_count * sizeof(int)));
@@ -540,7 +557,7 @@ void search(const float* database,
 
     CUDA_CHECK(cudaMemcpy(d_f32, queries, q_bytes, cudaMemcpyHostToDevice));  // same stream: ordered
     row_norms(d_f32, d_query_norms, query_count, dimension);
-    to_half_padded(d_f32, d_queries, query_count, dimension, q_rows_pad, dim_pad);
+    to_half_padded(d_f32, d_queries, query_count, dimension, q_rows_alloc, dim_pad);
 
     CUDA_CHECK(cudaDeviceSynchronize());
     CUDA_CHECK(cudaFree(d_f32));
@@ -553,13 +570,17 @@ void search(const float* database,
 #endif
     {
     const std::size_t chunk = pick_chunk(query_count, database_count);
-    CUDA_CHECK(cudaMalloc(&d_distances, std::max<std::size_t>(chunk * database_count, 1) * sizeof(float)));
+    // Only real queries get a distance row (the kernel never writes padded rows).
+    const std::size_t chunk_rows = std::min(chunk, query_count);
+    CUDA_CHECK(cudaMalloc(&d_distances,
+                          std::max<std::size_t>(chunk_rows * database_count, 1) * sizeof(float)));
 
     for (std::size_t q0 = 0; q0 < query_count; q0 += chunk) {
         const std::size_t rows = std::min(chunk, query_count - q0);
 
         if (database_count > 0) {
-            // q0 is a multiple of BM, so this chunk's padded rows exist in d_queries.
+            // Either q0 is a multiple of BM, or rows < BM and q_tiles = 1: in both
+            // cases the q_tiles * BM rows read from q0 exist in d_queries.
             const unsigned q_tiles = static_cast<unsigned>(round_up(rows, BM) / BM);
             dist_wmma_kernel<<<dist_grid(q_tiles, db_rows_pad / BN), THREADS>>>(
                 d_queries + q0 * dim_pad, d_database, d_query_norms + q0, d_database_norms,
