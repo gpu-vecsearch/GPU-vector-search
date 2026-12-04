@@ -1,4 +1,4 @@
-.PHONY: v1 v1_1 v1_2 v2 v3 v4 v4-simple v4-4x4 v5 v6 clean test-v3 test-v4 test-v4-simple test-v4-4x4 test-v5 data micro cublas
+.PHONY: v1 v1_1 v1_2 v2 v3 v4 v4-simple v4-4x4 v5 v6 v6q v6f clean test-v3 test-v4 test-v4-simple test-v4-4x4 test-v5 test-v6 test-v6q test-v6f data micro tc h2d cublas
 
 # ---------------------------------------------------------------------------
 # Toolchain
@@ -41,7 +41,11 @@ v4: $(BUILD)/bench_v4 $(BUILD)/test_v4
 v4-simple: $(BUILD)/bench_v4-simple $(BUILD)/test_v4-simple
 v4-4x4: $(BUILD)/bench_v4-4x4 $(BUILD)/test_v4-4x4
 v5: $(BUILD)/bench_v5
-v6: $(BUILD)/bench_v6
+v6: $(BUILD)/bench_v6 $(BUILD)/test_v6
+# v6 with the query-major block order (-DV6_QUERY_MAJOR; see v6_wmma.cu).
+v6q: $(BUILD)/bench_v6q $(BUILD)/test_v6q
+# v6 with the distance matrix replaced by on-chip top-k for k <= 32 (-DV6_FUSED).
+v6f: $(BUILD)/bench_v6f $(BUILD)/test_v6f
 
 $(BUILD):
 	mkdir -p $(BUILD)
@@ -92,9 +96,17 @@ $(BUILD)/bench_v5_direct: $(BENCH_DEPS) src/cuda/v5_fused.cu $(V5_HEADERS) | $(B
 	$(NVCC) $(NVCCFLAGS) $(CUDA_ARCH) $(CPPFLAGS) -DV5_DIRECT_DISTANCE -DBENCH_VERSION='"v5-direct"' -o $@ \
 		$(BENCH_SRC) src/cuda/v5_fused.cu
 
-$(BUILD)/bench_v6: $(BENCH_DEPS) src/cuda/v6_wmma.cu | $(BUILD)
+$(BUILD)/bench_v6: $(BENCH_DEPS) src/cuda/v6_wmma.cu $(TOPK_SRC) $(CUDA_HEADERS) | $(BUILD)
 	$(NVCC) $(NVCCFLAGS) $(CUDA_ARCH) $(CPPFLAGS) -DBENCH_VERSION='"v6"' -o $@ \
-		$(BENCH_SRC) src/cuda/v6_wmma.cu
+		$(BENCH_SRC) src/cuda/v6_wmma.cu $(TOPK_SRC)
+
+$(BUILD)/bench_v6q: $(BENCH_DEPS) src/cuda/v6_wmma.cu $(TOPK_SRC) $(CUDA_HEADERS) | $(BUILD)
+	$(NVCC) $(NVCCFLAGS) $(CUDA_ARCH) $(CPPFLAGS) -DV6_QUERY_MAJOR -DBENCH_VERSION='"v6q"' -o $@ \
+		$(BENCH_SRC) src/cuda/v6_wmma.cu $(TOPK_SRC)
+
+$(BUILD)/bench_v6f: $(BENCH_DEPS) src/cuda/v6_wmma.cu $(TOPK_SRC) $(CUDA_HEADERS) | $(BUILD)
+	$(NVCC) $(NVCCFLAGS) $(CUDA_ARCH) $(CPPFLAGS) -DV6_FUSED -DBENCH_VERSION='"v6f"' -o $@ \
+		$(BENCH_SRC) src/cuda/v6_wmma.cu $(TOPK_SRC)
 
 # --- Tests -----------------------------------------------------------------
 $(BUILD)/v5_gpu_check: tests/v5_gpu_check.cu | $(BUILD)
@@ -144,9 +156,32 @@ test-v5: $(BUILD)/test_v5 $(BUILD)/test_v5_shared
 	./$(BUILD)/test_v5
 	./$(BUILD)/test_v5_shared 10000 8 128 10
 
+$(BUILD)/test_v6: tests/test_search.cpp src/cuda/v6_wmma.cu $(TOPK_SRC) $(CUDA_HEADERS) include/search.h | $(BUILD)
+	$(NVCC) $(NVCCFLAGS) $(CUDA_ARCH) $(CPPFLAGS) -o $@ \
+		tests/test_search.cpp src/cuda/v6_wmma.cu $(TOPK_SRC)
+
+test-v6: $(BUILD)/test_v6
+	./$(BUILD)/test_v6
+
+$(BUILD)/test_v6q: tests/test_search.cpp src/cuda/v6_wmma.cu $(TOPK_SRC) $(CUDA_HEADERS) include/search.h | $(BUILD)
+	$(NVCC) $(NVCCFLAGS) $(CUDA_ARCH) $(CPPFLAGS) -DV6_QUERY_MAJOR -o $@ \
+		tests/test_search.cpp src/cuda/v6_wmma.cu $(TOPK_SRC)
+
+test-v6q: $(BUILD)/test_v6q
+	./$(BUILD)/test_v6q
+
+$(BUILD)/test_v6f: tests/test_search.cpp src/cuda/v6_wmma.cu $(TOPK_SRC) $(CUDA_HEADERS) include/search.h | $(BUILD)
+	$(NVCC) $(NVCCFLAGS) $(CUDA_ARCH) $(CPPFLAGS) -DV6_FUSED -o $@ \
+		tests/test_search.cpp src/cuda/v6_wmma.cu $(TOPK_SRC)
+
+test-v6f: $(BUILD)/test_v6f
+	./$(BUILD)/test_v6f
+
 # --- Reference measurements (not versions) ---------------------------------
 # Roofline ceilings you can actually reach, and the cuBLAS GEMM baseline.
-micro: $(BUILD)/bandwidth $(BUILD)/fma
+micro: $(BUILD)/bandwidth $(BUILD)/fma $(BUILD)/tc_check
+tc: $(BUILD)/tc_check
+h2d: $(BUILD)/h2d_check
 cublas: $(BUILD)/cublas_gemm
 
 $(BUILD)/bandwidth: micro/bandwidth.cu include/csv_append.h include/cuda_check.cuh | $(BUILD)
@@ -154,6 +189,14 @@ $(BUILD)/bandwidth: micro/bandwidth.cu include/csv_append.h include/cuda_check.c
 
 $(BUILD)/fma: micro/fma.cu include/csv_append.h include/cuda_check.cuh | $(BUILD)
 	$(NVCC) $(NVCCFLAGS) $(CUDA_ARCH) $(CPPFLAGS) -o $@ micro/fma.cu
+
+# Tensor Core availability check + FP16 WMMA throughput ceiling (v6's compute roof).
+$(BUILD)/tc_check: micro/tc_check.cu include/csv_append.h include/cuda_check.cuh | $(BUILD)
+	$(NVCC) $(NVCCFLAGS) $(CUDA_ARCH) $(CPPFLAGS) -o $@ micro/tc_check.cu
+
+# Pageable host-to-device copy speed after large device frees (v6 warm-call slowdown).
+$(BUILD)/h2d_check: micro/h2d_check.cu include/cuda_check.cuh | $(BUILD)
+	$(NVCC) $(NVCCFLAGS) $(CUDA_ARCH) $(CPPFLAGS) -o $@ micro/h2d_check.cu
 
 $(BUILD)/cublas_gemm: baselines/cublas_gemm.cu include/csv_append.h include/cuda_check.cuh | $(BUILD)
 	$(NVCC) $(NVCCFLAGS) $(CUDA_ARCH) $(CPPFLAGS) -o $@ baselines/cublas_gemm.cu -lcublas

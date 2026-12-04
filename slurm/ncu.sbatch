@@ -53,13 +53,21 @@ mkdir -p "$OUT"
 BENCH=(./build/bench_"$VERSION" --batch "$BATCH" --k "$K" --warmup 0 --repeat 1 --no-csv)
 
 # Counters for scripts/roofline.py: time, DRAM/L2 traffic, FP32 instruction
-# counts (FLOPs = 2*FFMA + FADD + FMUL), and the device peaks at the profiling clocks.
+# counts (FLOPs = 2*FFMA + FADD + FMUL), Tensor Core HMMA instruction counts
+# (4096 FLOPs each, see roofline.py), and the device peaks at the profiling clocks.
+#
+# To check the 4096: profile build/tc_check (make tc; micro/tc_check.cu is on the
+# v6-wmma branch), whose FLOPs are known, e.g.
+#   ncu --metrics smsp__inst_executed_pipe_tensor_op_hmma.sum ./build/tc_check --iters 64 --repeat 1 --csv /dev/null
+# Each wmma_throughput_kernel launch should report 2 * 4 * iters * warps HMMA instructions.
 METRICS="gpu__time_duration.sum,\
 dram__bytes_read.sum,dram__bytes_write.sum,lts__t_bytes.sum,\
 smsp__sass_thread_inst_executed_op_ffma_pred_on.sum,\
 smsp__sass_thread_inst_executed_op_fadd_pred_on.sum,\
 smsp__sass_thread_inst_executed_op_fmul_pred_on.sum,\
+smsp__inst_executed_pipe_tensor_op_hmma.sum,\
 sm__sass_thread_inst_executed_op_ffma_pred_on.sum.peak_sustained,\
+sm__inst_executed_pipe_tensor_op_hmma.sum.peak_sustained,\
 sm__cycles_elapsed.avg.per_second,\
 dram__bytes.sum.peak_sustained,dram__cycles_elapsed.avg.per_second,\
 sm__throughput.avg.pct_of_peak_sustained_elapsed,\

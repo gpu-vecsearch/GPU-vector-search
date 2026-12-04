@@ -2,3 +2,4 @@ device,test,value,unit
 NVIDIA RTX 4000 Ada Generation,dram_read,334.7,GB/s
 NVIDIA RTX 4000 Ada Generation,dram_copy,309.1,GB/s
 NVIDIA RTX 4000 Ada Generation,fp32_fma,21546.1,GFLOP/s
+NVIDIA RTX 4000 Ada Generation,fp16_wmma_fp32acc,106861.2,GFLOP/s

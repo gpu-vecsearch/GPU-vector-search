@@ -81,10 +81,13 @@ KERNEL_NAMES = {
     "dist_regtile8_kernel": "distance",
     "dist_tiled_kernel": "distance",
     "row_norms_kernel": "norms",
+    "dist_wmma_kernel": "WMMA distance",
+    "fused_topk_kernel": "WMMA fused distance + top-k",
 }
 # Small setup kernels (a few % of a version's time) left off the roofline so
 # their labels don't crowd the kernels the comparison is about.
-SETUP_KERNELS = {"row_norms_kernel", "v5_norms_kernel"}
+SETUP_KERNELS = {"row_norms_kernel", "v5_norms_kernel", "to_half_padded_kernel",
+                 "gather_kernel"}
 
 
 def style(fig, ax, title, subtitle):
@@ -313,30 +316,44 @@ def plot_roofline(rows, micro, out):
     pts = [r for r in rows if float(r["gflop"]) > 0 and float(r["achieved_gflops"]) > 0]
     skipped = [kernel_label(r["version"], r["kernel"]) for r in rows if r not in pts]
     if not pts:
-        print("roofline: no kernels with FP32 work in roofline.csv, skipped")
+        print("roofline: no kernels with FP32 or Tensor Core work in roofline.csv, skipped")
         return
     if skipped:
-        print("roofline: not plotted (no FP32 FLOPs, e.g. top-k compares only): %s" % ", ".join(skipped))
+        print("roofline: not plotted (no FLOPs, e.g. top-k compares only): %s" % ", ".join(skipped))
 
-    peak = float(pts[0]["peak_gflops"])
-    bw = float(pts[0]["peak_dram_gbs"])
+    # Kernels on the FP32 pipe share the FP32 roof; kernels that issue Tensor Core
+    # (HMMA) instructions are measured against a second, higher Tensor Core roof.
+    # Rows from before roofline.py knew about Tensor Cores have no compute_pipe.
+    def pipe(r):
+        return r.get("compute_pipe") or "fp32"
+    fp32_rows = [r for r in pts if pipe(r) == "fp32"]
+    tensor_rows = [r for r in pts if pipe(r) == "tensor"]
+    ref = (fp32_rows or pts)[0]
+    peak = float(ref["peak_gflops"]) if fp32_rows else 0.0
+    tpeak = float(tensor_rows[0]["peak_gflops"]) if tensor_rows else 0.0
+    bw = float(ref["peak_dram_gbs"])
+    top = max(peak, tpeak)
     ais = [float(r["ai_flop_per_byte"]) for r in pts]
     xmin = 10 ** math.floor(math.log10(min(ais + [0.1]) / 2))
-    xmax = 10 ** math.ceil(math.log10(max(ais + [peak / bw]) * 20))
+    xmax = 10 ** math.ceil(math.log10(max(ais + [top / bw]) * 20))
     xs = [xmin * (xmax / xmin) ** (i / 200.0) for i in range(201)]
 
     fig, ax = plt.subplots(figsize=(8, 5.2))
     fig.subplots_adjust(top=0.85)
     style(fig, ax, "Roofline: where each kernel sits",
-          "Achieved FP32 GFLOP/s vs. arithmetic intensity (DRAM). Roof and points from the same "
-          "Nsight Compute run, at profiling clocks%s." % (", " + pts[0]["device"].replace("NVIDIA ", "")
-                                                          if pts[0].get("device") else ""))
-    ax.plot(xs, [min(peak, x * bw) for x in xs], color=INK_2, linewidth=1.5, zorder=2)
-    ridge = peak / bw
+          "Achieved GFLOP/s (FP32 or Tensor Core) vs. arithmetic intensity (DRAM). Roofs and "
+          "points from Nsight Compute, at profiling clocks%s." % (", " + ref["device"].replace("NVIDIA ", "")
+                                                                  if ref.get("device") else ""))
+    if peak:
+        ax.plot(xs, [min(peak, x * bw) for x in xs], color=INK_2, linewidth=1.5, zorder=2)
+    if tpeak:
+        ax.plot(xs, [min(tpeak, x * bw) for x in xs], color=INK_2, linewidth=1.5, linestyle="--",
+                zorder=2)
+    ridge = (peak or tpeak) / bw
 
     # Measured ceilings (boost clocks) from the microbenchmarks, only if they were
     # measured on the same GPU model as the profile (Euler mixes GPU models).
-    device = pts[0].get("device", "")
+    device = ref.get("device", "")
     latest = {}
     for r in micro:
         if device and r.get("device", "") != device:
@@ -371,17 +388,23 @@ def plot_roofline(rows, micro, out):
     ax.set_yscale("log")
     ax.set_xlim(xmin, xmax)
     lows = [float(r["achieved_gflops"]) for r in pts]
-    ax.set_ylim(10 ** math.floor(math.log10(min(lows + [xmin * bw]) / 3)), peak * 4)
+    ax.set_ylim(10 ** math.floor(math.log10(min(lows + [xmin * bw]) / 3)), top * 4)
     log_axis(ax.xaxis)
     log_axis(ax.yaxis)
     label_axes(ax, "Arithmetic intensity (FLOP per DRAM byte)", "GFLOP/s")
     x_lab = xmin * 2
-    label_along(ax, (xmin, xmin * bw), (ridge, peak), "DRAM %.0f GB/s" % bw, (x_lab, x_lab * bw), INK_2)
+    label_along(ax, (xmin, xmin * bw), (ridge, peak or tpeak), "DRAM %.0f GB/s" % bw,
+                (x_lab, x_lab * bw), INK_2)
     # Ceiling labels live in the right margin, beside the line ends, where no data can be.
     # The profiled roof's label hangs below its line; the measured one sits above its own.
-    ax.annotate("FP32 peak %s\nridge %.0f FLOP/byte" % (flops_text(peak), ridge), (xmax, peak),
-                xytext=(8, 0), textcoords="offset points", fontsize=9.5, color=INK_2,
-                ha="left", va="top", annotation_clip=False, linespacing=1.3)
+    if peak:
+        ax.annotate("FP32 peak %s\nridge %.0f FLOP/byte" % (flops_text(peak), peak / bw), (xmax, peak),
+                    xytext=(8, 0), textcoords="offset points", fontsize=9.5, color=INK_2,
+                    ha="left", va="top", annotation_clip=False, linespacing=1.3)
+    if tpeak:
+        ax.annotate("Tensor Core peak %s\nridge %.0f FLOP/byte" % (flops_text(tpeak), tpeak / bw),
+                    (xmax, tpeak), xytext=(8, 0), textcoords="offset points", fontsize=9.5,
+                    color=INK_2, ha="left", va="top", annotation_clip=False, linespacing=1.3)
     if m_bw and m_fl:
         ax.annotate("measured (boost clocks)\n%s, %.0f GB/s" % (flops_text(m_fl), m_bw),
                     (xmax, max(m_fl, peak)), xytext=(8, 2), textcoords="offset points",
