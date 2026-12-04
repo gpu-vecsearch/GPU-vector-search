@@ -395,7 +395,7 @@ and 8,576 bytes of static operand storage at BM=64/k=10.
 
 ### Correctness
 
-Final job **138974** ran on euler03 with CUDA 13.0, driver 580.159.04, and
+The final run was on euler03 with CUDA 13.0, driver 580.159.04, and
 full-size RTX 4000 Ada UUID `GPU-846b6ecb-d65f-810d-a56a-c0fea21ed443`. The job
 requested two GPUs because Slurm labels full-size and SFF cards identically;
 it selected the full-size card by UUID and confirmed through CUDA that it was
@@ -412,12 +412,12 @@ the only visible device before running anything.
 - **All 30 SIFT1M configurations** (V4, tuned V5 and direct V5; five batches;
   k=10/100) had tie-aware recall 1.0, with zero farther or invalid/duplicate IDs.
 
-Tuning job 138929 also ran all 51 cases with the chunk length forced to 4,096
+The tuning job also ran all 51 cases with the chunk length forced to 4,096
 and to 64 vectors (thousands of chunks, several merge levels) and with the
 register cap removed; all passed. For V5, ordinary recall@10 is 1.0 at B=1/10,
 0.9990 at B=100 and 0.9994 at B=1000/10000; recall@100 is 1.0 through B=100 and
 0.9999 above. Every discrepancy is tied at the ground-truth kth distance. Logs
-and CSVs are in [`results/v5_warp_tiled/138974/`](../results/v5_warp_tiled/138974/).
+and CSVs are in [`results/v5_warp_tiled/`](../results/v5_warp_tiled/138974/).
 
 ### Performance
 
@@ -462,7 +462,7 @@ V4 result at k=100 is available.
   distance buffer per call (4 GB for 1,000 queries) while V5 needs about 2 MB.
   That split was not measured directly. With the 8 × 8 kernel, V5's fused
   kernel is no longer the faster way to compute distances plus top-k on the GPU.
-- **Tuning.** Job 138929 compared configurations in one allocation (three-run
+- **Tuning.** A separate tuning job compared configurations in one allocation (three-run
   medians). At B=10,000/k=10, fixed 4,096-vector chunks took 1195 ms, automatic
   chunks 895 ms, and automatic chunks with two blocks per SM 651 ms. The
   register cap did not change k=100, which uses 128-thread blocks.
@@ -478,7 +478,7 @@ V4 result at k=100 is available.
 
 ### Roofline analysis and limitations
 
-Job **138984** profiled B=1000/k=10 with Nsight Compute 2025.3 on the same
+We profiled B=1000/k=10 with Nsight Compute 2025.3 on the same
 full-size card as the benchmark (UUID `GPU-846b6ecb-…`), selected the same way.
 One internal batch gives four launches, and all four were captured: two norm
 kernels (database and queries), one fused launch and one merge launch. Both
@@ -497,7 +497,7 @@ profiler passes had tie-aware recall 1.0.
 The fused kernel accounts for 98.4% of summed kernel time. Its intensity of
 73.2 FLOP/byte is above the 53.9 FLOP/byte ridge, so its roof is the FP32 peak
 (18.43 TFLOP/s); it reaches **14.4% of that roof**. Compared with the earlier
-V5 kernel (job 138727: 186.6 ms, 32.0 FLOP/byte, 1421 GFLOP/s), the tuned
+V5 kernel (186.6 ms, 32.0 FLOP/byte, 1421 GFLOP/s), the tuned
 kernel runs 1.87× faster and moves 2.3× less DRAM traffic, because longer
 chunks write far fewer partial lists and SIFT1M is read by fewer, larger query
 tiles.
@@ -520,9 +520,9 @@ beat the kth distance instead of merging every active tile. The 7.97 s and
 45.28 s whole-search times printed during the two Nsight passes include replay
 overhead and are not benchmark results. The profile covers B=1000/k=10 only.
 Raw counters and the job log are in
-[`results/v5_roofline/138984/`](../results/v5_roofline/138984/); the earlier
+[`results/v5_roofline/`](../results/v5_roofline/138984/); the earlier
 kernel's profile remains in
-[`results/v5_warp_tiled/roofline-138727/`](../results/v5_warp_tiled/roofline-138727/).
+[`results/v5_warp_tiled/`](../results/v5_warp_tiled/roofline-138727/).
 
 ![Full-size Ada kernel roofline](../results/plots/roofline.png)
 
