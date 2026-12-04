@@ -460,7 +460,10 @@ V4 result at k=100 is available.
   8 × 8 V4's, yet V5's end-to-end latency is lower than both. The difference is
   outside the kernels; the most likely cause is that V4 allocates a dense
   distance buffer per call (4 GB for 1,000 queries) while V5 needs about 2 MB.
-  That split was not measured directly. With the 8 × 8 kernel, V5's fused
+  That split was not measured directly. (The v6 section later measured where
+  such a cost lands: the previous call's `cudaFree` of the buffer slows the
+  next call's upload; see [Freeing a large buffer slows down the next call's upload](#freeing-a-large-buffer-slows-down-the-next-calls-upload).)
+  With the 8 × 8 kernel, V5's fused
   kernel is no longer the faster way to compute distances plus top-k on the GPU.
 - **Tuning.** Job 138929 compared configurations in one allocation (three-run
   medians). At B=10,000/k=10, fixed 4,096-vector chunks took 1195 ms, automatic
@@ -634,6 +637,7 @@ In throughput, `v6f` goes from 25.4 queries/s at one query to 70,499 queries/s a
 - **The launch order saves 8 ms at B = 1,000 and 105 ms at B = 10,000.** At B = 1,000 all of the saving is in the distance kernel: 27.2 → 18.2 ms in the Nsight Systems traces. We did not compare the kernel times at B = 10,000.
 - **Fusion gives the large gain.** It removes the distance write, the top-k read-back, and the cost of freeing the large buffer (see below). At B = 10,000 the 477 ms saving splits into about 173 ms of faster kernels, about 254 ms of removed upload slowdown, about 25 ms of large `cudaMalloc`, and about 25 ms that we did not attribute.
 - **`v6` and `v6q` are slower than v4 at 1–100 queries.** At one query they take about 8 ms more than v4, and about 5 ms more than `v6f`. We did not profile at B = 1, so we cannot fully explain this gap. About 3 ms, which `v6f` also pays, is probably the FP16 conversion (2.4 ms at the profiling clock, mostly for the database) and the extra FP16 and staging allocations. For the other ~5 ms, there are two candidates. The separate top-k pass runs one block for one query. And the unfused builds round the chunk up to a 64-row tile, so even one query allocates and frees a 256 MB distance buffer (v4 allocates 4 MB). The second candidate is uncertain: `v6f` frees buffers of 256 and 512 MB in every call with no measurable slowdown (see below). `v6f` is 1–3 ms slower than FAISS end-to-end at 1–100 queries, where the ~21 ms database copy and the setup dominate.
+- **`v6f` is the fastest of our versions only from 100 queries up.** At one query it takes 39.3 ms, 3–5 ms more than v3, v4 and v5 (35.1, 36.4 and 34.0 ms). At 10 queries it is still 2–4 ms slower than v4 and v5 (36.6 and 34.6 ms). The ~3 ms of FP16 conversion and extra allocations described above accounts for the gap to v4. At these batch sizes there is too little arithmetic for the Tensor Cores to make up for it.
 - **Against FAISS resident.** FAISS keeps the database on the GPU between calls, so it does not pay the ~30 ms of copy and setup. `v6f` still beats it at 10,000 queries (141.8 vs 324.8 ms), but not at 1,000 (43.6 vs 32.3 ms).
 
 **Kernel time, with the same clock for every version** (Nsight Compute, B = 1,000, SM clock locked at 1.5 GHz):
