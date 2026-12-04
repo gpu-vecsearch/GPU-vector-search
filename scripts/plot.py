@@ -268,9 +268,35 @@ def place_point_labels(fig, ax, labels, extra=()):
     inside = ax.get_window_extent(renderer)
     slack = 30 * fig.dpi / 72.0  # a label may run a little past the right edge of the plot
     pad = 9 * fig.dpi / 72.0  # roughly a marker's radius plus its ring, in pixels
+    # Points closer than a marker's radius (v4 and v6 distance kernels) get one
+    # combined label at the upper point: separate labels would need leader lines.
+    groups = []
+    for (x, y), text in sorted(labels, key=lambda item: -item[0][1]):
+        cx, cy = ax.transData.transform((x, y))
+        for g in groups:
+            if math.hypot(cx - g["cx"], cy - g["cy"]) < pad:
+                g["text"] += "\n" + text
+                g["points"].append((x, y))
+                break
+        else:
+            groups.append(dict(cx=cx, cy=cy, xy=(x, y), text=text, points=[(x, y)]))
+    merged = [(g["xy"], g["text"]) for g in groups]
+    own = {}  # point -> its marker box, which its own leader line may enter
     for (x, y), _ in labels:
         cx, cy = ax.transData.transform((x, y))
-        taken.append(Bbox([[cx - pad, cy - pad], [cx + pad, cy + pad]]))
+        own[(x, y)] = Bbox([[cx - pad, cy - pad], [cx + pad, cy + pad]])
+        taken.append(own[(x, y)])
+    leaders = []  # sample points (pixels) along every placed leader line
+
+    def leader_points(box, cx, cy, n=48):
+        # matplotlib aims the line from the center of the label box at the marker;
+        # keep only the part outside the label box.
+        sx, sy = (box.x0 + box.x1) / 2, (box.y0 + box.y1) / 2
+        pts = [(sx + (cx - sx) * i / n, sy + (cy - sy) * i / n) for i in range(n + 1)]
+        return [(px, py) for px, py in pts if not (box.x0 <= px <= box.x1 and box.y0 <= py <= box.y1)]
+
+    def hits(points, b):
+        return any(b.x0 <= px <= b.x1 and b.y0 <= py <= b.y1 for px, py in points)
     # Points sit under the roof, so try spots below a point before spots above it.
     candidates = [((10, -2), "left", "top"), ((-10, -2), "right", "top"),
                   ((10, -32), "left", "top"), ((-10, -32), "right", "top"),
@@ -279,7 +305,7 @@ def place_point_labels(fig, ax, labels, extra=()):
     far = [((-10, 34), "right", "bottom"), ((10, 34), "left", "bottom"),
            ((-40, 4), "right", "bottom"), ((-40, -2), "right", "top")]
     # Bottom-up order gave the fewest collisions with the current set of points.
-    for (x, y), text in sorted(labels, key=lambda item: item[0][1]):
+    for (x, y), text in sorted(merged, key=lambda item: item[0][1]):
         placed, best = None, None
         # Farther spots (with a leader line) are tried only after every near spot failed.
         for offset, ha, va in candidates + far:
@@ -292,8 +318,17 @@ def place_point_labels(fig, ax, labels, extra=()):
             t.update_positions(renderer)  # resolve offset coordinates before measuring the text
             box = Text.get_window_extent(t, renderer)  # the text alone, not its leader line
             fits = box.x1 <= inside.x1 + slack and box.x0 >= inside.x0
-            if fits and not any(box.overlaps(b) for b in taken):
+            cx, cy = ax.transData.transform((x, y))
+            line = leader_points(box, cx, cy) if leader else []
+            # Free means: the text overlaps no earlier text or marker, no earlier
+            # leader line crosses the text, and its own leader crosses no text.
+            clear = (not any(box.overlaps(b) for b in taken)
+                     and not any(hits(pts, box) for pts in leaders)
+                     and not any(hits(line, b) for b in taken if not any(b is m for m in own.values())))
+            if fits and clear:
                 placed = box
+                if line:
+                    leaders.append(line)
                 break
             t.remove()
             # Remember the spot with the least overlap (inside the axes first) as a fallback.
