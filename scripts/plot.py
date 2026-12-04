@@ -276,10 +276,13 @@ def place_point_labels(fig, ax, labels, extra=()):
                   ((10, -32), "left", "top"), ((-10, -32), "right", "top"),
                   ((10, -62), "left", "top"), ((-10, -62), "right", "top"),
                   ((10, 4), "left", "bottom"), ((-10, 4), "right", "bottom")]
+    far = [((-10, 34), "right", "bottom"), ((10, 34), "left", "bottom"),
+           ((-40, 4), "right", "bottom"), ((-40, -2), "right", "top")]
     # Bottom-up order gave the fewest collisions with the current set of points.
     for (x, y), text in sorted(labels, key=lambda item: item[0][1]):
         placed, best = None, None
-        for offset, ha, va in candidates:
+        # Farther spots (with a leader line) are tried only after every near spot failed.
+        for offset, ha, va in candidates + far:
             # A label set away from its point gets a thin leader line back to it.
             leader = dict(arrowstyle="-", color=MUTED, lw=0.8, shrinkA=2, shrinkB=6) \
                 if abs(offset[1]) > 20 else None
@@ -299,9 +302,11 @@ def place_point_labels(fig, ax, labels, extra=()):
                 h = min(box.y1, o.y1) - max(box.y0, o.y0)
                 return w * h if w > 0 and h > 0 else 0
             cost = (not fits, sum(area(o) for o in taken))
-            if best is None or cost < best[0]:
+            if (best is None or cost < best[0]) and (offset, ha, va) in candidates:
                 best = (cost, offset, ha, va, leader)
         if placed is None:  # nothing free: use the spot with the least overlap
+            if os.environ.get("PLOT_DEBUG"):
+                print("label fallback:", text.split("\n")[0])
             _, offset, ha, va, leader = best
             t = ax.annotate(text, (x, y), xytext=offset, textcoords="offset points", ha=ha, va=va,
                             fontsize=9, color=INK, linespacing=1.3, arrowprops=leader, zorder=3.5,
@@ -377,7 +382,8 @@ def plot_roofline(rows, micro, out):
     fig.subplots_adjust(top=0.85)
     style(fig, ax, "Roofline: where each kernel sits",
           "Achieved GFLOP/s (FP32 or Tensor Core) vs. arithmetic intensity (DRAM). Roofs and "
-          "points from Nsight Compute, at profiling clocks%s." % (", " + ref["device"].replace("NVIDIA ", "")
+          "points from Nsight Compute, at profiling clocks%s.\n\"%% of roof\" in each label is against the Nsight "
+          "Compute roof; the thin grey lines are our measured ceilings (boost clocks)." % (", " + ref["device"].replace("NVIDIA ", "")
                                                                   if ref.get("device") else ""))
     if peak:
         ax.plot(xs, [min(peak, x * bw) for x in xs], color=INK_2, linewidth=1.5, zorder=2)
