@@ -56,7 +56,7 @@ Set `CUDA_ARCH` to target one GPU, e.g. `make v3 CUDA_ARCH=-arch=sm_89`.
 | v3 | Naive CUDA | Done |
 | v4 | Tiled CUDA | Done |
 | v5 | Fused CUDA | Done|
-| v6 | WMMA CUDA | TODO |
+| v6 | WMMA CUDA (Tensor Cores): `v6`, `v6q`, `v6f` | Done |
 
 ## Results
 
@@ -97,6 +97,44 @@ allocation. V5 supports k<=256 and pads k>N results with (-1, infinity).
 Earlier V5 stages (the direct-distance kernel, its serial/warp merge sweeps,
 and the first tiled version, job 138671) remain archived under
 `results/v5_serial/`, `results/v5_warp/` and `results/v5_warp_tiled/`.
+
+**V6 (Tensor Cores, WMMA).** V6 computes the dot products on Tensor Cores with
+FP16 inputs and FP32 accumulation. On SIFT1M (integers 0–255, d = 128) the FP16
+inputs are exact, so V6 returns the same distances as the FP32 versions. It has
+three builds, each changing one thing: `v6` keeps V4's structure (GEMM writes
+the distance matrix, then a separate top-k); `v6q` changes the launch order so
+the database is read from L2 instead of DRAM; `v6f` keeps each query's top-k in
+registers inside the distance kernel (k ≤ 32; larger k uses the `v6q` path), so
+the distance matrix is never written. All three pass the exact-match tests, and
+`v6f` has tie-aware recall 1.0 at every batch size. SIFT1M, k = 10, median of 5
+calls, database copied every call:
+
+| Batch | V4 (8×8) | V5 | `v6` | `v6q` | `v6f` | FAISS end-to-end |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 36.4 ms | 34.0 ms | 44.5 ms | 44.1 ms | 39.3 ms | 36.7 ms |
+| 1,000 | 147.1 ms | 97.4 ms | 150.0 ms | 141.8 ms | 43.6 ms | 64.4 ms |
+| 10,000 | 721.4 ms | 651.1 ms | 724.3 ms | 619.2 ms | 141.8 ms | 353.9 ms |
+
+Tensor Cores alone give nothing end to end (`v6` ≈ V4), because the kernel that
+writes the 4 GB distance matrix is limited by DRAM. `v6f` reaches 70,499
+queries/s at 10,000 queries: 5.1× V4, 4.6× V5 and 2.5× FAISS end-to-end (FAISS in its default FP32 mode; `v6f`'s FP16 inputs are exact only for integer data like SIFT, and FAISS's FP16 mode was not tested). It is
+the fastest of our versions from 100 queries up, but 3–5 ms slower than v3–v5 at
+one query (FP16 conversion and extra allocations). Part of its end-to-end gain
+over V4 comes from V4 freeing a large buffer in every call; in kernel time at a
+fixed clock, `v6f`'s fused kernel is 2.9× faster than V4's distance and top-k
+kernels (15.8 vs 45.3 ms at 1,000 queries). See the
+[V6 report section](docs/report.md#v6-tensor-cores) and the
+[working notes](docs/v6_notes.md) for job numbers.
+
+V6 commands (submit from the repository root on Euler):
+
+```bash
+sbatch --export=ALL,VERSION=v6f slurm/v6_test.sbatch   # exact-match tests (also v6, v6q)
+sbatch --export=ALL,VERSION=v6f slurm/bench.sbatch     # SIFT1M sweep -> results/benchmark.csv
+```
+
+The V6 jobs stop without running if they land on an RTX 4000 SFF Ada card;
+resubmit in that case.
 
 ## Playground
 
