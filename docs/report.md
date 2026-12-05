@@ -76,6 +76,149 @@ bash scripts/setup_faiss.sh       # once, on a login node: Python venv with fais
 sbatch slurm/baselines.sbatch     # micro + cublas + faiss -> results/micro.csv, cublas_gemm.csv, benchmark.csv
 $HOME/.venvs/vecsearch-faiss/bin/python scripts/plot.py   # -> results/plots/
 ```
+## CPU implementations
+
+We implemented four versions of the CPU search:
+
+- **v1:** Serial implementation.
+- **v1.1:** SIMD vectorization of distance computation.
+- **v1.2:** SIMD with cache blocking.
+- **v2:** Cache-blocked implementation parallelized using OpenMP.
+
+### Hardware
+
+The experiments were performed on Euler using the AMD EPYC 9254
+processor (Zen 4).
+
+| Specification | Value |
+| --- | --- |
+| Sockets | 2 |
+| Cores per socket | 24 |
+| Threads per core | 2 |
+| Total physical cores | 48 |
+| Total logical processors | 96 |
+| L1 data cache | 32 KiB |
+| L2 cache | 1 MiB |
+| L3 cache | 32 MiB per instance |
+| Cache line size | 64 bytes |
+
+### Serial implementation (v1)
+
+For each query vector, we compute the squared L2 distance to
+every database vector. We maintain a sorted array of the k
+nearest neighbors and update it whenever a candidate has a
+distance smaller than the current k-th nearest neighbor.
+
+### SIMD implementation (v1.1)
+
+We vectorized the distance computation using OpenMP SIMD
+reduction.
+
+```cpp
+#pragma omp simd reduction(+:distance)
+for (std::size_t i = 0; i < dim; i++)
+{
+    float diff = base[i] - query[i];
+    distance += diff * diff;
+}
+```
+
+We also studied the effect of k on the execution time of
+the serial and SIMD implementations.
+
+k = {10, 20, 40, 80, 100}
+
+![Serial implementation](../results/cpu/serial_scaling.png)
+
+![Serial vs SIMD](../results/cpu/simd_comparison.png)
+
+The serial implementation is relatively insensitive to k.
+The effect of k becomes more noticeable in the SIMD
+implementation, suggesting that top-k selection becomes
+more significant as distance computation gets faster.
+
+### Cache blocking (v1.2)
+
+Instead of traversing the entire database for each query,
+we process multiple queries together against blocks of
+database vectors. This allows us to reuse database vectors
+across multiple queries.
+
+We experimented with the following block sizes:
+
+- Query block sizes: 1, 4, 8, 16, 32, 64
+- Database block sizes: 32, 64, 128, 256, 512, 1024, 2048
+
+![Cache-blocking heatmap](../results/cpu/cache_blocking_heatmap.png)
+
+Among the 42 configurations, a query block size of 32 and
+a database block size of 32 performed best.
+
+The combined size of these vector blocks is:
+
+$$
+(32 + 32) \times 128 \times 4 = 32 \text{ KiB}
+$$
+
+This matches the nominal L1 data cache capacity of the CPU.
+The top-k arrays require additional cache space.
+
+### OpenMP implementation (v2)
+
+We parallelized the outer query-block loop using OpenMP.
+
+```cpp
+#pragma omp parallel for schedule(static)
+```
+
+Since the query blocks are independent, each thread can
+compute distances and maintain its top-k arrays without
+explicit synchronization.
+
+We performed a strong-scaling study with 1, 2, 4, 8, 16,
+24, and 48 threads, keeping both block sizes fixed at 32.
+
+![Execution time](../results/cpu/omp_execution_time.png)
+
+![Speedup](../results/cpu/omp_speedup.png)
+
+![Efficiency](../results/cpu/omp_efficiency.png)
+
+Speedup and parallel efficiency are calculated as:
+
+$$
+S(p) = \frac{T(1)}{T(p)}
+$$
+
+$$
+E(p) = \frac{S(p)}{p}
+$$
+
+At 48 threads, we achieve a strong-scaling speedup of 21.9x
+and a parallel efficiency of 45.6%.
+
+### Overall performance
+
+![CPU performance summary](../results/cpu/cpu_performance_summary.png)
+
+SIMD and cache blocking improve the single-threaded
+performance, while OpenMP provides further speedup by
+parallelizing the search across query blocks.
+
+### Correctness
+
+All four CPU implementations achieve a recall@10 of 0.9992
+and a tie-aware recall@10 of 1.0. All 80 misses are due to
+distance ties.
+
+### Code and results
+
+- [CPU implementations](../src/cpu/)
+- [Shared CPU functions](../src/common/cpu_topk.cpp)
+- [Slurm scripts](../slurm/cpu/)
+- [Benchmark results and plots](../results/cpu/)
+- [Plotting notebook](../results/cpu/plots.ipynb)
+
 
 ## v3: Naive CUDA
 
